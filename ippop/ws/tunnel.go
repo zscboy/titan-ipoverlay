@@ -31,12 +31,12 @@ const (
 )
 
 type TunOptions struct {
-	Id          string
-	OS          string
-	VMAPI       string
-	IP          string
-	Version     string
-	CountryCode string // 国家码，如 "US"
+	Id      string
+	OS      string
+	VMAPI   string
+	IP      string
+	Version string
+	// CountryCode string // 国家码，如 "US"
 	// seconds
 	UDPTimeout        int
 	TCPTimeout        int
@@ -555,7 +555,7 @@ func (t *Tunnel) acceptSocks5TCPConn(conn net.Conn, targetInfo *socks5.SocksTarg
 		targetIdentifier = "unknown"
 	}
 
-	proxyTCP := newTCPProxy(sessionID, conn, t, targetInfo.Username, targetIdentifier, t.opts.CountryCode)
+	proxyTCP := newTCPProxy(sessionID, conn, t, targetInfo.Username, targetIdentifier)
 
 	t.proxys.Store(sessionID, proxyTCP)
 

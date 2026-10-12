@@ -353,7 +353,7 @@ func (tm *TunnelManager) acceptWebsocket(conn *websocket.Conn, req *NodeWSReq, n
 	}
 
 	if tm.config.EnableCountryCode {
-		opts.CountryCode = countryCode
+		opts.Region = countryCode
 	}
 
 	tun := newTunnel(conn, tm, opts, ctx)

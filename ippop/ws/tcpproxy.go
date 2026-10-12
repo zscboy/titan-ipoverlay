@@ -27,7 +27,7 @@ type TCPProxy struct {
 	userBuckets     *DownloadBucketStats
 }
 
-func newTCPProxy(id string, conn net.Conn, t *Tunnel, userName, targetDomain, countryCode string) *TCPProxy {
+func newTCPProxy(id string, conn net.Conn, t *Tunnel, userName, targetDomain string) *TCPProxy {
 	return &TCPProxy{
 		id:           id,
 		conn:         conn,
@@ -36,7 +36,7 @@ func newTCPProxy(id string, conn net.Conn, t *Tunnel, userName, targetDomain, co
 		targetDomain: targetDomain,
 		activeTime:   time.Now(),
 		done:         make(chan struct{}),
-		perfStats:    NewSessionPerfStats(id, userName, targetDomain, countryCode, t.tunMgr.config.GetNodeID(), t.opts.Id, &t.tunMgr.config.PerfMonitoring, &t.tunMgr.config.QoS, t.tunMgr.perfCollector),
+		perfStats:    NewSessionPerfStats(id, userName, targetDomain, t.opts.Region, t.tunMgr.config.GetNodeID(), t.opts.Id, &t.tunMgr.config.PerfMonitoring, &t.tunMgr.config.QoS, t.tunMgr.perfCollector),
 		userBuckets:  t.getOrCreateUserBuckets(userName),
 	}
 }
