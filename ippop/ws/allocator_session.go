@@ -3,16 +3,21 @@ package ws
 import (
 	"container/list"
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
 	"titan-ipoverlay/ippop/model"
 	"titan-ipoverlay/ippop/socks5"
 
+	"github.com/golang/groupcache/singleflight"
 	"github.com/zeromicro/go-zero/core/logx"
 )
 
-const defaultMaxErrorCount = 5
+const (
+	defaultMaxErrorCount  = 5
+	defaultCleanBatchSize = 100
+)
 
 type sessionKey struct {
 	username  string
@@ -66,9 +71,9 @@ func (sm *SessionManager) GetAndActivate(username, sessionID string) (*UserSessi
 		return nil, nil
 	}
 
-	// Double check tunnel status inside lock
+	// Double check tunnel status and error threshold inside lock
 	tun := sm.source.GetLocalTunnel(sess.deviceID)
-	if tun == nil {
+	if tun == nil || sess.GetErrorCount() >= sm.maxErrorCount {
 		return sess, nil
 	}
 
@@ -80,6 +85,41 @@ func (sm *SessionManager) GetAndActivate(username, sessionID string) (*UserSessi
 	}
 
 	return sess, tun
+}
+
+// TakeForReallocation removes the session immediately from idleList to prevent cleanerTask from collecting it during slow reallocation;
+// it also safely extracts and clears the old node/IP under lock to avoid duplicate release (Double Free) and data races (Data Race).
+func (sm *SessionManager) TakeForReallocation(sess *UserSession) (oldNode, oldIP string, needRelease bool) {
+	sm.lock.Lock()
+	defer sm.lock.Unlock()
+
+	// 1. If in idleList, remove immediately to prevent cleanerTask from collecting it as an expired session
+	if sess.idleElement != nil {
+		sm.idleList.Remove(sess.idleElement)
+		sess.idleElement = nil
+	}
+
+	// 2. Extract and clear allocation info
+	if sess.deviceID != "" || sess.exitIP != "" {
+		oldNode = sess.deviceID
+		oldIP = sess.exitIP
+		sess.deviceID = ""
+		sess.exitIP = ""
+		needRelease = true
+	}
+
+	return oldNode, oldIP, needRelease
+}
+
+// RevertToIdle safely puts the session back into idleList if reallocation failed and there are no active connections.
+func (sm *SessionManager) RevertToIdle(sess *UserSession) {
+	sm.lock.Lock()
+	defer sm.lock.Unlock()
+
+	if atomic.LoadInt32(&sess.connectCount) == 0 && sess.idleElement == nil {
+		sess.disconnectAt = time.Now()
+		sess.idleElement = sm.idleList.PushBack(sess)
+	}
 }
 
 // UpdateAllocation safely updates the deviceID and exitIP of a session
@@ -117,7 +157,7 @@ func (sm *SessionManager) Create(username, sessionID, deviceID, exitIP string, s
 	return sess
 }
 
-// removeFromUserIndex 从二级索引删除会话，必须在持有 sm.lock 写锁时调用
+// removeFromUserIndex removes a session from secondary user index, must be called while holding sm.lock write lock
 func (sm *SessionManager) removeFromUserIndex(sess *UserSession) {
 	byUser, ok := sm.userIndex[sess.username]
 	if !ok {
@@ -129,8 +169,8 @@ func (sm *SessionManager) removeFromUserIndex(sess *UserSession) {
 	}
 }
 
-// UserSessionCounts 返回每用户当前持有的粘性会话数（=独占出口 IP 数）快照，
-// 供 Prometheus Collector 在抓取时使用，复杂度 O(用户数)
+// UserSessionCounts returns a snapshot of active sticky sessions (= exclusive exit IPs) per user,
+// used by Prometheus Collector during scrape, with O(user count) complexity.
 func (sm *SessionManager) UserSessionCounts() map[string]int {
 	sm.lock.RLock()
 	defer sm.lock.RUnlock()
@@ -208,29 +248,46 @@ func (sm *SessionManager) cleanerTask() {
 }
 
 func (sm *SessionManager) checkAndClean() {
+	for {
+		nodesToRelease, ipsToRelease, hasMore := sm.cleanBatch(defaultCleanBatchSize)
+		// Call ReleaseExclusiveNodes outside the lock (involves slow I/O such as Redis) to avoid blocking worker goroutines
+		if len(nodesToRelease) > 0 || len(ipsToRelease) > 0 {
+			sm.source.ReleaseExclusiveNodes(nodesToRelease, ipsToRelease)
+		}
+		if !hasMore {
+			break
+		}
+		// Briefly yield CPU and lock to prevent tight loop from starving concurrent read/write requests
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func (sm *SessionManager) cleanBatch(batchSize int) (nodesToRelease []string, ipsToRelease []string, hasMore bool) {
 	sm.lock.Lock()
 	defer sm.lock.Unlock()
 
 	now := time.Now()
-	var nodesToRelease []string
-	var ipsToRelease []string
-	for {
+	cleanedCount := 0
+
+	nodesToRelease = make([]string, 0, batchSize)
+	ipsToRelease = make([]string, 0, batchSize)
+
+	for cleanedCount < batchSize {
 		element := sm.idleList.Front()
 		if element == nil {
-			break
+			return nodesToRelease, ipsToRelease, false
 		}
 
 		sess := element.Value.(*UserSession)
 		// Use per-session duration for expiry
 		if now.Sub(sess.disconnectAt) < sess.duration {
 			// Since it's ordered by time, if head is not expired, none is.
-			break
+			return nodesToRelease, ipsToRelease, false
 		}
 
 		// Double check connectCount
 		if atomic.LoadInt32(&sess.connectCount) == 0 {
 			// Perform cleanup
-			logx.Infof("SessionManager: cleaning up expired session %s for user %s, device %s", sess.sessionID, sess.username, sess.deviceID)
 			delete(sm.sessions, sessionKey{sess.username, sess.sessionID})
 			sm.removeFromUserIndex(sess)
 			sm.idleList.Remove(element)
@@ -239,30 +296,44 @@ func (sm *SessionManager) checkAndClean() {
 			// Collect node IDs or IPs for batch release
 			if sess.exitIP != "" {
 				ipsToRelease = append(ipsToRelease, sess.exitIP)
-			} else {
+			} else if sess.deviceID != "" {
 				nodesToRelease = append(nodesToRelease, sess.deviceID)
 			}
 		} else {
-			// Should have been removed by OnSessionActive, but for safety:
+			// Should have been removed by Activate, but for safety:
 			sm.idleList.Remove(element)
 			sess.idleElement = nil
 		}
+		cleanedCount++
 	}
 
-	if len(nodesToRelease) > 0 || len(ipsToRelease) > 0 {
-		sm.source.ReleaseExclusiveNodes(nodesToRelease, ipsToRelease)
+	if cleanedCount > 0 {
+		logx.Infof("SessionManager: cleaned batch of %d expired sessions (nodes: %d, ips: %d), cost %v",
+			cleanedCount, len(nodesToRelease), len(ipsToRelease), time.Since(now))
 	}
+
+	// Check if there are remaining elements and whether the head is expired
+	element := sm.idleList.Front()
+	if element != nil {
+		sess := element.Value.(*UserSession)
+		if now.Sub(sess.disconnectAt) >= sess.duration {
+			hasMore = true
+		}
+	}
+	return nodesToRelease, ipsToRelease, hasMore
 }
 
 // SessionAllocator implements NodeAllocator for Custom mode.
 type SessionAllocator struct {
 	sm     *SessionManager
 	source NodeSource
+	sf     singleflight.Group
 }
 
 func NewSessionAllocator(sm *SessionManager, source NodeSource) *SessionAllocator {
 	return &SessionAllocator{sm: sm, source: source}
 }
+
 func (a *SessionAllocator) Allocate(user *model.User, target *socks5.SocksTargetInfo) (*Tunnel, *UserSession, error) {
 	criteria := criteriaFromTarget(target)
 	if target.Session == "" {
@@ -281,56 +352,75 @@ func (a *SessionAllocator) Allocate(user *model.User, target *socks5.SocksTarget
 		return tun, sess, nil
 	}
 
-	// Atomic Lookup and Activation.
-	// Note: GetAndActivate increments connectCount if and only if a local tunnel is found.
+	// 1. Fast Path: atomically query and activate existing healthy session.
+	// GetAndActivate atomically increments ref count and removes from idleList only when tunnel is available and error threshold is not exceeded.
 	sess, tun := a.sm.GetAndActivate(user.UserName, target.Session)
-
-	// Keep track if GetAndActivate already incremented the reference count.
-	hasActiveRef := (tun != nil)
-
 	if tun != nil {
-		// If error count threshold reached, trigger re-allocation
-		if sess.GetErrorCount() < a.sm.maxErrorCount {
-			return tun, sess, nil
-		}
-		logx.Infof("SessionManager: session %s for user %s reached error threshold %d, triggering re-allocation", target.Session, user.UserName, sess.GetErrorCount())
-
-		// Release old node/IP (mutually exclusive check)
-		if len(sess.exitIP) > 0 {
-			a.source.ReleaseExclusiveNodes(nil, []string{sess.exitIP})
-		} else {
-			a.source.ReleaseExclusiveNodes([]string{sess.deviceID}, nil)
-		}
-
-		// Clear current allocation to trigger new one
-		a.sm.UpdateAllocation(sess, "", "")
+		return tun, sess, nil
 	}
 
-	// If we reach here, either sess is nil OR tun is dead (nil) OR it reached error threshold.
-	// Allocate new exclusive node
-	exitIP, tun, err := a.source.AcquireExclusiveNode(context.Background(), criteria)
-	if err != nil {
-		// If we had an active reference from GetAndActivate, we must release it
-		if hasActiveRef {
-			a.sm.Decrement(sess)
+	// 2. Slow Path: coalesce concurrent new/reallocation requests for the same session to eliminate thundering herd and duplicate allocations.
+	sfKey := user.UserName + ":" + target.Session
+	val, err := a.sf.Do(sfKey, func() (interface{}, error) {
+		// Double-Check: verify if a concurrent goroutine has already created or repaired the session
+		doubleSess := a.sm.GetSession(user.UserName, target.Session)
+		if doubleSess != nil {
+			doubleTun := a.source.GetLocalTunnel(doubleSess.deviceID)
+			if doubleTun != nil && doubleSess.GetErrorCount() < a.sm.maxErrorCount {
+				return doubleSess, nil
+			}
+
+			logx.Infof("SessionManager: session %s for user %s needs re-allocation (errorCount=%d)",
+				target.Session, user.UserName, doubleSess.GetErrorCount())
+
+			// Critical protection: remove from idleList immediately to avoid collection by cleanerTask during slow network I/O;
+			// also extract and clear old node/IP under lock to prevent concurrent double free and data race.
+			oldNode, oldIP, shouldRel := a.sm.TakeForReallocation(doubleSess)
+			if shouldRel {
+				if oldIP != "" {
+					a.source.ReleaseExclusiveNodes(nil, []string{oldIP})
+				} else if oldNode != "" {
+					a.source.ReleaseExclusiveNodes([]string{oldNode}, nil)
+				}
+			}
 		}
+
+		// Acquire new exclusive node/IP (slow I/O)
+		exitIP, newTun, err := a.source.AcquireExclusiveNode(context.Background(), criteria)
+		if err != nil {
+			if doubleSess != nil {
+				a.sm.RevertToIdle(doubleSess)
+			}
+			return nil, err
+		}
+
+		if doubleSess == nil {
+			// Create new Session (initial connectCount is 0, not in idleList, do not activate inside)
+			doubleSess = a.sm.Create(user.UserName, target.Session, newTun.opts.Id, exitIP, target.SessTime)
+		} else {
+			// Update existing Session and reset error count
+			a.sm.UpdateAllocation(doubleSess, newTun.opts.Id, exitIP)
+			doubleSess.ResetError()
+		}
+
+		return doubleSess, nil
+	})
+
+	if err != nil {
 		return nil, nil, err
 	}
 
-	if sess == nil {
-		sess = a.sm.Create(user.UserName, target.Session, tun.opts.Id, exitIP, target.SessTime)
-		a.sm.Activate(sess) // Set count to 1
-	} else {
-		// Update existing session with new device node and IP
-		a.sm.UpdateAllocation(sess, tun.opts.Id, exitIP)
-		// Reset error count on successful re-allocation
-		sess.ResetError()
+	allocatedSess := val.(*UserSession)
 
-		// If we didn't have an active reference yet (because GetAndActivate returned nil tun), activate it now
-		if !hasActiveRef {
-			a.sm.Activate(sess)
-		}
+	// 3. Outside SingleFlight: every request (initiator and waiters) atomically increments active reference count once
+	a.sm.Activate(allocatedSess)
+
+	tun = a.source.GetLocalTunnel(allocatedSess.deviceID)
+	if tun == nil {
+		// Defensive fallback: if the newly assigned local tunnel is unavailable, roll back reference count
+		a.sm.Decrement(allocatedSess)
+		return nil, nil, fmt.Errorf("tunnel node %s unavailable for user %s", allocatedSess.deviceID, user.UserName)
 	}
 
-	return tun, sess, nil
+	return tun, allocatedSess, nil
 }
