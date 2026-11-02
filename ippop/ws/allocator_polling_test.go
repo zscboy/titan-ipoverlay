@@ -29,12 +29,17 @@ func newMockPollingSource() *mockPollingSource {
 }
 
 func (m *mockPollingSource) addTunnel(id, ip string) *Tunnel {
+	return m.addTunnelWithRegion(id, ip, "")
+}
+
+func (m *mockPollingSource) addTunnelWithRegion(id, ip, region string) *Tunnel {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	tun := &Tunnel{
 		opts: &TunOptions{
-			Id: id,
-			IP: ip,
+			Id:     id,
+			IP:     ip,
+			Region: region,
 		},
 	}
 	m.tunnels[id] = tun
@@ -68,9 +73,25 @@ func (m *mockPollingSource) GetLocalTunnel(nodeID string) *Tunnel {
 
 func (m *mockPollingSource) SwitchNodeForUser(user *model.User) error { return nil }
 
-func (m *mockPollingSource) AcquirePollingNode() (string, *Tunnel, error) {
+func (m *mockPollingSource) AcquirePollingNode(region string) (string, *Tunnel, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if region != "" {
+		var matched []*Tunnel
+		for _, t := range m.pollingNodes {
+			if t.opts.Region == region {
+				matched = append(matched, t)
+			}
+		}
+		if len(matched) == 0 {
+			return "", nil, fmt.Errorf("no available IPs in region %q for polling", region)
+		}
+		tun := matched[m.pollingIdx%len(matched)]
+		m.pollingIdx++
+		atomic.AddInt32(&m.acquireCount, 1)
+		return tun.opts.IP, tun, nil
+	}
+
 	if len(m.pollingNodes) == 0 {
 		return "", nil, fmt.Errorf("no polling nodes available")
 	}
@@ -218,4 +239,38 @@ func TestPollingAllocator_UnavailableNodeNoReallocation(t *testing.T) {
 		t.Fatalf("expected error when node is offline, but got nil")
 	}
 	t.Logf("Got expected error: %v", err)
+}
+
+// 4. 测试带 Region 参数的请求
+func TestPollingAllocator_WithRegion(t *testing.T) {
+	src := newMockPollingSource()
+	src.addTunnelWithRegion("node-us-1", "10.0.1.1", "us")
+	src.addTunnelWithRegion("node-hk-1", "10.0.2.1", "hk")
+	sm := NewSessionManager(src, 30*time.Second)
+	alloc := NewPollingAllocator(sm, src)
+
+	user := &model.User{UserName: "test_region_user"}
+	targetUS := &socks5.SocksTargetInfo{
+		Username: "test_region_user",
+		Region:   "us",
+	}
+
+	tun, sess, err := alloc.Allocate(user, targetUS)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if tun.opts.Id != "node-us-1" {
+		t.Fatalf("expected node-us-1, got %s", tun.opts.Id)
+	}
+	sm.Decrement(sess)
+
+	// 请求不存在的 region
+	targetJP := &socks5.SocksTargetInfo{
+		Username: "test_region_user",
+		Region:   "jp",
+	}
+	_, _, err = alloc.Allocate(user, targetJP)
+	if err == nil {
+		t.Fatalf("expected error for non-existent region jp, but got nil")
+	}
 }

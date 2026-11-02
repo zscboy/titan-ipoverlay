@@ -64,7 +64,7 @@ func (m *mockAllocSource) GetLocalTunnel(nodeID string) *Tunnel {
 }
 
 func (m *mockAllocSource) SwitchNodeForUser(user *model.User) error      { return nil }
-func (m *mockAllocSource) AcquirePollingNode() (string, *Tunnel, error) { return "", nil, nil }
+func (m *mockAllocSource) AcquirePollingNode(region string) (string, *Tunnel, error) { return "", nil, nil }
 
 // TestConcurrentAllocateSameSession 测试相同 SessionID 高并发创建
 func TestConcurrentAllocateSameSession(t *testing.T) {

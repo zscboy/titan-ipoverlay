@@ -24,9 +24,14 @@ func NewPollingAllocator(sm *SessionManager, source NodeSource) *PollingAllocato
 }
 
 func (a *PollingAllocator) Allocate(user *model.User, target *socks5.SocksTargetInfo) (*Tunnel, *UserSession, error) {
+	region := ""
+	if target != nil {
+		region = target.Region
+	}
+
 	// 1. 无 session 请求：创建 isEphemeral 临时会话，连接关闭时立即释放
 	if target == nil || target.Session == "" {
-		exitIP, tun, err := a.source.AcquirePollingNode()
+		exitIP, tun, err := a.source.AcquirePollingNode(region)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -63,7 +68,7 @@ func (a *PollingAllocator) Allocate(user *model.User, target *socks5.SocksTarget
 			return doubleSess, nil
 		}
 
-		exitIP, newTun, err := a.source.AcquirePollingNode()
+		exitIP, newTun, err := a.source.AcquirePollingNode(region)
 		if err != nil {
 			return nil, err
 		}

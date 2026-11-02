@@ -473,11 +473,23 @@ func (p *IPPool) GetFreeIPsFromHead(count int) []types.FreeIPInfo {
 }
 
 // AcquirePollingIP picks an IP for polling mode in O(1) and rotates it to the back.
-func (p *IPPool) AcquirePollingIP() (string, *Tunnel) {
+// If region is specified, it picks from regionFreeList for that region.
+func (p *IPPool) AcquirePollingIP(region string) (string, *Tunnel) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	element := p.freeList.Front()
+	var element *list.Element
+	if region != "" {
+		l, ok := p.regionFreeList[region]
+		if !ok || l.Len() == 0 {
+			logx.Errorf("AcquirePollingIP: region %s not found in free pool", region)
+			return "", nil
+		}
+		element = l.Front()
+	} else {
+		element = p.freeList.Front()
+	}
+
 	if element == nil {
 		return "", nil
 	}
@@ -485,7 +497,9 @@ func (p *IPPool) AcquirePollingIP() (string, *Tunnel) {
 	entry := element.Value.(*ipEntry)
 
 	// Rotate: move to the back of all free lists to maintain LRU/Round-robin order.
-	p.freeList.MoveToBack(element)
+	if entry.element != nil {
+		p.freeList.MoveToBack(entry.element)
+	}
 	if entry.localIPElement != nil {
 		if l, ok := p.localIPFreeList[entry.localIP]; ok {
 			l.MoveToBack(entry.localIPElement)

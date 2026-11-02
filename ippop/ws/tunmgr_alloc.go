@@ -67,9 +67,12 @@ func (tm *TunnelManager) GetLocalTunnel(nodeID string) *Tunnel {
 }
 
 // AcquirePollingNode implements NodeSource interface
-func (tm *TunnelManager) AcquirePollingNode() (string, *Tunnel, error) {
-	exitIP, tun := tm.ipPool.AcquirePollingIP()
+func (tm *TunnelManager) AcquirePollingNode(region string) (string, *Tunnel, error) {
+	exitIP, tun := tm.ipPool.AcquirePollingIP(region)
 	if tun == nil {
+		if region != "" {
+			return "", nil, fmt.Errorf("no available IPs in region %q for polling", region)
+		}
 		return "", nil, fmt.Errorf("no available IPs in pool for polling")
 	}
 	return exitIP, tun, nil

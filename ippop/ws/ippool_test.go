@@ -62,6 +62,50 @@ func TestIPPoolRegionAllocation(t *testing.T) {
 	}
 }
 
+func TestIPPool_AcquirePollingIP_Region(t *testing.T) {
+	pool := NewIPPool()
+
+	tunUS1 := &Tunnel{opts: &TunOptions{Id: "us-1", IP: "1.1.1.1", Region: "us"}}
+	tunUS2 := &Tunnel{opts: &TunOptions{Id: "us-2", IP: "1.1.1.2", Region: "us"}}
+	tunHK := &Tunnel{opts: &TunOptions{Id: "hk-1", IP: "2.2.2.1", Region: "hk"}}
+
+	pool.AddTunnel(tunUS1, false)
+	pool.AddTunnel(tunUS2, false)
+	pool.AddTunnel(tunHK, false)
+
+	// 1. Polling for 'us': should alternate between us-1 and us-2
+	ip1, t1 := pool.AcquirePollingIP("us")
+	if t1 == nil || t1.opts.Region != "us" {
+		t.Fatalf("expected us tunnel, got %v", t1)
+	}
+
+	ip2, t2 := pool.AcquirePollingIP("us")
+	if t2 == nil || t2.opts.Region != "us" {
+		t.Fatalf("expected us tunnel, got %v", t2)
+	}
+	if ip1 == ip2 {
+		t.Fatalf("expected round robin between us IPs, got same: %s", ip1)
+	}
+
+	// 2. Polling for 'hk'
+	_, tHK := pool.AcquirePollingIP("hk")
+	if tHK == nil || tHK.opts.Id != "hk-1" {
+		t.Fatalf("expected hk-1 tunnel, got %v", tHK)
+	}
+
+	// 3. Polling for non-existent region
+	_, tNil := pool.AcquirePollingIP("jp")
+	if tNil != nil {
+		t.Fatalf("expected nil tunnel for region jp, got %v", tNil)
+	}
+
+	// 4. Polling without region
+	_, tGlobal := pool.AcquirePollingIP("")
+	if tGlobal == nil {
+		t.Fatalf("expected non-nil tunnel for empty region")
+	}
+}
+
 type mockNodeSource struct {
 	pool *IPPool
 }
@@ -76,4 +120,4 @@ func (m *mockNodeSource) AcquireExclusiveNode(ctx context.Context, criteria Allo
 func (m *mockNodeSource) ReleaseExclusiveNodes(nodeIDs []string, ips []string) {}
 func (m *mockNodeSource) GetLocalTunnel(nodeID string) *Tunnel                  { return nil }
 func (m *mockNodeSource) SwitchNodeForUser(user *model.User) error              { return nil }
-func (m *mockNodeSource) AcquirePollingNode() (string, *Tunnel, error)         { return "", nil, nil }
+func (m *mockNodeSource) AcquirePollingNode(region string) (string, *Tunnel, error)         { return "", nil, nil }
