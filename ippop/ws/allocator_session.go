@@ -105,7 +105,7 @@ func (sm *SessionManager) TakeForReallocation(sess *UserSession) (oldNode, oldIP
 		oldIP = sess.exitIP
 		sess.deviceID = ""
 		sess.exitIP = ""
-		needRelease = true
+		needRelease = sess.isExclusive
 	}
 
 	return oldNode, oldIP, needRelease
@@ -130,18 +130,19 @@ func (sm *SessionManager) UpdateAllocation(sess *UserSession, deviceID, exitIP s
 	sess.exitIP = exitIP
 }
 
-func (sm *SessionManager) Create(username, sessionID, deviceID, exitIP string, sessionExpireDuration time.Duration) *UserSession {
+func (sm *SessionManager) Create(username, sessionID, deviceID, exitIP string, sessionExpireDuration time.Duration, isExclusive bool) *UserSession {
 	if sessionExpireDuration == 0 {
 		sessionExpireDuration = sm.expireDuration
 	}
 
 	key := sessionKey{username, sessionID}
 	sess := &UserSession{
-		username:  username,
-		sessionID: sessionID,
-		deviceID:  deviceID,
-		exitIP:    exitIP,
-		duration:  sessionExpireDuration,
+		username:    username,
+		sessionID:   sessionID,
+		deviceID:    deviceID,
+		exitIP:      exitIP,
+		duration:    sessionExpireDuration,
+		isExclusive: isExclusive,
 	}
 
 	sm.lock.Lock()
@@ -197,15 +198,19 @@ func (sm *SessionManager) Decrement(sess *UserSession) {
 	// 2. If count reaches zero, enter delayed cleanup queue
 	if newCount <= 0 {
 		if sess.isEphemeral {
-			var nodes []string
-			var ips []string
-			if sess.exitIP != "" {
-				ips = append(ips, sess.exitIP)
+			if sess.isExclusive {
+				var nodes []string
+				var ips []string
+				if sess.exitIP != "" {
+					ips = append(ips, sess.exitIP)
+				} else {
+					nodes = append(nodes, sess.deviceID)
+				}
+				logx.Infof("SessionManager: immediate release ephemeral session for user %s, device %s", sess.username, sess.deviceID)
+				sm.source.ReleaseExclusiveNodes(nodes, ips)
 			} else {
-				nodes = append(nodes, sess.deviceID)
+				logx.Infof("SessionManager: immediate release ephemeral polling session for user %s, device %s", sess.username, sess.deviceID)
 			}
-			logx.Infof("SessionManager: immediate release ephemeral session for user %s, device %s", sess.username, sess.deviceID)
-			sm.source.ReleaseExclusiveNodes(nodes, ips)
 			sm.ephemeralIPs.dec(sess.username)
 			return
 		}
@@ -293,11 +298,13 @@ func (sm *SessionManager) cleanBatch(batchSize int) (nodesToRelease []string, ip
 			sm.idleList.Remove(element)
 			sess.idleElement = nil
 
-			// Collect node IDs or IPs for batch release
-			if sess.exitIP != "" {
-				ipsToRelease = append(ipsToRelease, sess.exitIP)
-			} else if sess.deviceID != "" {
-				nodesToRelease = append(nodesToRelease, sess.deviceID)
+			// Collect node IDs or IPs for batch release only for exclusive sessions
+			if sess.isExclusive {
+				if sess.exitIP != "" {
+					ipsToRelease = append(ipsToRelease, sess.exitIP)
+				} else if sess.deviceID != "" {
+					nodesToRelease = append(nodesToRelease, sess.deviceID)
+				}
 			}
 		} else {
 			// Should have been removed by Activate, but for safety:
@@ -346,6 +353,7 @@ func (a *SessionAllocator) Allocate(user *model.User, target *socks5.SocksTarget
 			deviceID:    tun.opts.Id,
 			exitIP:      exitIP,
 			isEphemeral: true,
+			isExclusive: true,
 		}
 		atomic.StoreInt32(&sess.connectCount, 1)
 		a.sm.ephemeralIPs.inc(user.UserName)
@@ -396,7 +404,7 @@ func (a *SessionAllocator) Allocate(user *model.User, target *socks5.SocksTarget
 
 		if doubleSess == nil {
 			// Create new Session (initial connectCount is 0, not in idleList, do not activate inside)
-			doubleSess = a.sm.Create(user.UserName, target.Session, newTun.opts.Id, exitIP, target.SessTime)
+			doubleSess = a.sm.Create(user.UserName, target.Session, newTun.opts.Id, exitIP, target.SessTime, true)
 		} else {
 			// Update existing Session and reset error count
 			a.sm.UpdateAllocation(doubleSess, newTun.opts.Id, exitIP)

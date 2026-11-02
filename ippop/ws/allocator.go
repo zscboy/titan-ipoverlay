@@ -31,6 +31,7 @@ type UserSession struct {
 	idleElement  *list.Element // Pointer to the element in SessionManager's idleList
 	errorCount   int32         // Cumulative error count
 	isEphemeral  bool          // If true, release node immediately when count reaches zero
+	isExclusive  bool          // If true, exclusive mode requiring IP/node release to pool
 }
 
 func (s *UserSession) ReportError() int32 {

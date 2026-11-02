@@ -212,7 +212,7 @@ func TestCheckAndCleanBatching(t *testing.T) {
 		sessID := fmt.Sprintf("sess-batch-%d", i)
 		nodeID := fmt.Sprintf("node-batch-%d", i)
 		exitIP := fmt.Sprintf("10.1.0.%d", i)
-		sess := sm.Create("user_batch", sessID, nodeID, exitIP, 5*time.Millisecond)
+		sess := sm.Create("user_batch", sessID, nodeID, exitIP, 5*time.Millisecond, true)
 		// 挂入 idleList
 		sess.disconnectAt = time.Now().Add(-10 * time.Millisecond) // 已过期
 		sess.idleElement = sm.idleList.PushBack(sess)
