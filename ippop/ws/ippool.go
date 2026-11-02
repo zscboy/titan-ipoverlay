@@ -1,8 +1,10 @@
 package ws
 
 import (
+	"cmp"
 	"container/list"
-	"sort"
+	"maps"
+	"slices"
 	"sync"
 	"titan-ipoverlay/ippop/types"
 
@@ -14,9 +16,7 @@ type ipEntry struct {
 	ip             string
 	tunnels        map[string]*Tunnel // nodeID -> Tunnel
 	element        *list.Element      // Pointer to position in freeList
-	localIPElement *list.Element      // Pointer to position in localIPFreeList[localIP]
 	regionElement  *list.Element      // Pointer to position in regionFreeList[region]
-	localIP        string             // The local IP (NIC IP) this entry is associated with
 	region         string             // The region this IP belongs to
 	assignedNodeID string             // The nodeID currently given out by AcquireIP
 	isBlacklisted  bool               // New: tracks if this IP is in blacklist
@@ -26,21 +26,23 @@ type ipEntry struct {
 type IPPool struct {
 	mu sync.Mutex
 
-	allIPs          map[string]*ipEntry   // ip -> entry
-	freeList        *list.List            // List of *ipEntry (available IPs) (Global pool)
-	localIPFreeList map[string]*list.List // localIP -> List of *ipEntry (Line-specific pools)
-	regionFreeList  map[string]*list.List // region -> List of *ipEntry (Region-specific pools)
-	localIPRR       uint64                // Round-robin counter for lines
-	blacklistCount  int                   // New: count of IPs currently blacklisted in the pool
-	assignedCount   int                   // New: count of IPs currently assigned
-	tunnelCount     int                   // total count of tunnels in the pool
-	lineNodes       map[string]int        // Real-time: LocalIP -> tunnel count
-	regionNodes     map[string]int        // Real-time: Region -> tunnel count
+	allIPs         map[string]*ipEntry   // ip -> entry
+	freeList       *list.List            // List of *ipEntry (available IPs) (Global pool)
+	regionFreeList map[string]*list.List // region -> List of *ipEntry (Region-specific pools)
+	blacklistCount int                   // New: count of IPs currently blacklisted in the pool
+	assignedCount  int                   // New: count of IPs currently assigned
+	tunnelCount    int                   // total count of tunnels in the pool
+	regionNodes    map[string]int        // Real-time: Region -> tunnel count
 }
 
 type RegionNodeStat struct {
 	Region    string `json:"region"`
 	NodeCount int    `json:"nodeCount"`
+}
+
+type DetailedStats struct {
+	RegionNodes   []RegionNodeStat `json:"region_nodes,omitempty"`
+	RegionFreeIPs map[string]int   `json:"region_free_ips,omitempty"`
 }
 
 type PoolStats struct {
@@ -49,39 +51,20 @@ type PoolStats struct {
 	BlacklistIPCount int
 	AssignedIPCount  int
 	TunnelCount      int
-	LineNodes        map[string]int   // LineID (LocalIP) -> NodeCount in free list
-	RegionNodes      []RegionNodeStat // Region -> Active node/tunnel count, sorted by Value desc
-	RegionFreeIPs    map[string]int   // Region -> Free IP count in regionFreeList
-}
-
-type IPPoolMetrics struct {
-	TotalIPCount int
-	FreeIPCount  int
-	TunnelCount  int
 }
 
 func NewIPPool() *IPPool {
 	return &IPPool{
-		allIPs:          make(map[string]*ipEntry),
-		freeList:        list.New(),
-		localIPFreeList: make(map[string]*list.List),
-		regionFreeList:  make(map[string]*list.List),
-		lineNodes:       make(map[string]int),
-		regionNodes:     make(map[string]int),
+		allIPs:         make(map[string]*ipEntry),
+		freeList:       list.New(),
+		regionFreeList: make(map[string]*list.List),
+		regionNodes:    make(map[string]int),
 	}
 }
 
 func (p *IPPool) addToFreePool(entry *ipEntry) {
 	if entry.element == nil {
 		entry.element = p.freeList.PushBack(entry)
-	}
-	if entry.localIPElement == nil {
-		l, ok := p.localIPFreeList[entry.localIP]
-		if !ok {
-			l = list.New()
-			p.localIPFreeList[entry.localIP] = l
-		}
-		entry.localIPElement = l.PushBack(entry)
 	}
 	if entry.region != "" && entry.regionElement == nil {
 		l, ok := p.regionFreeList[entry.region]
@@ -98,12 +81,6 @@ func (p *IPPool) removeFromFreePool(entry *ipEntry) {
 		p.freeList.Remove(entry.element)
 		entry.element = nil
 	}
-	if entry.localIPElement != nil {
-		if l, ok := p.localIPFreeList[entry.localIP]; ok {
-			l.Remove(entry.localIPElement)
-		}
-		entry.localIPElement = nil
-	}
 	if entry.regionElement != nil {
 		if l, ok := p.regionFreeList[entry.region]; ok {
 			l.Remove(entry.regionElement)
@@ -119,7 +96,6 @@ func (p *IPPool) AddTunnel(t *Tunnel, isBlacklisted bool) {
 
 	ip := t.opts.IP
 	nodeID := t.opts.Id
-	localIP := t.opts.LocalIP
 	region := t.opts.Region
 
 	entry, ok := p.allIPs[ip]
@@ -128,7 +104,6 @@ func (p *IPPool) AddTunnel(t *Tunnel, isBlacklisted bool) {
 			ip:            ip,
 			tunnels:       make(map[string]*Tunnel),
 			isBlacklisted: isBlacklisted,
-			localIP:       localIP,
 			region:        region,
 		}
 		p.allIPs[ip] = entry
@@ -157,7 +132,6 @@ func (p *IPPool) AddTunnel(t *Tunnel, isBlacklisted bool) {
 
 	entry.tunnels[nodeID] = t
 	p.tunnelCount++
-	p.lineNodes[localIP]++
 	if region != "" {
 		p.regionNodes[region]++
 	}
@@ -175,7 +149,6 @@ func (p *IPPool) RemoveTunnel(t *Tunnel) {
 
 	delete(entry.tunnels, t.opts.Id)
 	p.tunnelCount--
-	p.lineNodes[t.opts.LocalIP]--
 	if t.opts.Region != "" {
 		p.regionNodes[t.opts.Region]--
 		if p.regionNodes[t.opts.Region] <= 0 {
@@ -258,12 +231,7 @@ func (p *IPPool) AcquireIP(region string) (string, *Tunnel) {
 		return "", nil
 	}
 
-	// 2. If multiple local IPs detected, use Line strategy (balanced)
-	if len(p.localIPFreeList) > 1 {
-		return p.acquireByLineLocked()
-	}
-
-	// 3. Fallback to standard Acquire (FIFO)
+	// 2. Fallback to standard Acquire (FIFO)
 	return p.acquireFromListLocked(p.freeList)
 }
 
@@ -280,42 +248,6 @@ func (p *IPPool) acquireFromListLocked(l *list.List) (string, *Tunnel) {
 		p.assignedCount++
 		return entry.ip, t
 	}
-	return "", nil
-}
-
-func (p *IPPool) acquireByLineLocked() (string, *Tunnel) {
-	if len(p.localIPFreeList) == 0 {
-		return "", nil
-	}
-
-	localIPs := make([]string, 0, len(p.localIPFreeList))
-	for ip := range p.localIPFreeList {
-		localIPs = append(localIPs, ip)
-	}
-	sort.Strings(localIPs)
-
-	startIdx := int(p.localIPRR % uint64(len(localIPs)))
-	p.localIPRR++
-
-	for i := 0; i < len(localIPs); i++ {
-		idx := (startIdx + i) % len(localIPs)
-		localIP := localIPs[idx]
-		l := p.localIPFreeList[localIP]
-
-		if l.Len() > 0 {
-			element := l.Front()
-			entry := element.Value.(*ipEntry)
-
-			p.removeFromFreePool(entry)
-
-			for id, t := range entry.tunnels {
-				entry.assignedNodeID = id
-				p.assignedCount++
-				return entry.ip, t
-			}
-		}
-	}
-
 	return "", nil
 }
 
@@ -377,29 +309,11 @@ func (p *IPPool) IsIPDeactivated(ip string) bool {
 	return entry.isBlacklisted
 }
 
+const maxTopRegions = 20
+
 func (p *IPPool) GetPoolStats() PoolStats {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-
-	lineNodes := make(map[string]int)
-	for k, v := range p.lineNodes {
-		lineNodes[k] = v
-	}
-
-	var regionNodes []RegionNodeStat
-	for k, v := range p.regionNodes {
-		regionNodes = append(regionNodes, RegionNodeStat{Region: k, NodeCount: v})
-	}
-	sort.Slice(regionNodes, func(i, j int) bool {
-		return regionNodes[i].NodeCount > regionNodes[j].NodeCount
-	})
-
-	regionFreeIPs := make(map[string]int)
-	for region, l := range p.regionFreeList {
-		if l != nil && l.Len() > 0 {
-			regionFreeIPs[region] = l.Len()
-		}
-	}
 
 	return PoolStats{
 		TotalIPCount:     len(p.allIPs),
@@ -407,20 +321,50 @@ func (p *IPPool) GetPoolStats() PoolStats {
 		BlacklistIPCount: p.blacklistCount,
 		AssignedIPCount:  p.assignedCount,
 		TunnelCount:      p.tunnelCount,
-		LineNodes:        lineNodes,
-		RegionNodes:      regionNodes,
-		RegionFreeIPs:    regionFreeIPs,
 	}
 }
 
-func (p *IPPool) Metrics() IPPoolMetrics {
+// GetDetailedStats collects Top-20 RegionNodes and corresponding RegionFreeIPs on demand.
+func (p *IPPool) GetDetailedStats() DetailedStats {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	rawRegionNodes := maps.Clone(p.regionNodes)
+	p.mu.Unlock()
 
-	return IPPoolMetrics{
-		TotalIPCount: len(p.allIPs),
-		FreeIPCount:  p.freeList.Len(),
-		TunnelCount:  p.tunnelCount,
+	// 1. Perform Top-20 pruning and ranking outside the lock
+	topRegions := make([]RegionNodeStat, 0, maxTopRegions+1)
+	for region, count := range rawRegionNodes {
+		// Prune in O(1): skip if we already have 20 items and current count <= the 20th item
+		if len(topRegions) >= maxTopRegions && count <= topRegions[maxTopRegions-1].NodeCount {
+			continue
+		}
+
+		item := RegionNodeStat{Region: region, NodeCount: count}
+		// Binary search insertion index to maintain descending order
+		idx, _ := slices.BinarySearchFunc(topRegions, item, func(a, b RegionNodeStat) int {
+			return cmp.Compare(b.NodeCount, a.NodeCount)
+		})
+
+		topRegions = slices.Insert(topRegions, idx, item)
+		if len(topRegions) > maxTopRegions {
+			topRegions = topRegions[:maxTopRegions]
+		}
+	}
+
+	// 2. Fetch free IP counts only for the Top-20 regions
+	regionFreeIPs := make(map[string]int, len(topRegions))
+	if len(topRegions) > 0 {
+		p.mu.Lock()
+		for _, stat := range topRegions {
+			if l, ok := p.regionFreeList[stat.Region]; ok && l != nil {
+				regionFreeIPs[stat.Region] = l.Len()
+			}
+		}
+		p.mu.Unlock()
+	}
+
+	return DetailedStats{
+		RegionNodes:   topRegions,
+		RegionFreeIPs: regionFreeIPs,
 	}
 }
 
@@ -499,11 +443,6 @@ func (p *IPPool) AcquirePollingIP(region string) (string, *Tunnel) {
 	// Rotate: move to the back of all free lists to maintain LRU/Round-robin order.
 	if entry.element != nil {
 		p.freeList.MoveToBack(entry.element)
-	}
-	if entry.localIPElement != nil {
-		if l, ok := p.localIPFreeList[entry.localIP]; ok {
-			l.MoveToBack(entry.localIPElement)
-		}
 	}
 	if entry.regionElement != nil {
 		if l, ok := p.regionFreeList[entry.region]; ok {

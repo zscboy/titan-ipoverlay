@@ -14,6 +14,9 @@ type PopStats struct {
 	AssignedIPCount  int `json:"assigned_ip_count"`
 	UserSessionCount int `json:"user_session_count"`
 	UserConnCount    int `json:"user_conn_count"`
+
+	RegionNodes   []RegionNodeStat `json:"region_nodes,omitempty"`
+	RegionFreeIPs map[string]int   `json:"region_free_ips,omitempty"`
 }
 
 type StatsQuery struct {
@@ -36,6 +39,12 @@ func (s *StatsQuery) ServeStats(w http.ResponseWriter, r *http.Request) {
 		AssignedIPCount:  poolStats.AssignedIPCount,
 		UserSessionCount: sessionCount,
 		UserConnCount:    int(s.tm.socks5ConnCount.Load()),
+	}
+
+	if r.URL.Query().Get("detail") != "" {
+		detailed := s.tm.ipPool.GetDetailedStats()
+		resp.RegionNodes = detailed.RegionNodes
+		resp.RegionFreeIPs = detailed.RegionFreeIPs
 	}
 
 	httpx.OkJsonCtx(r.Context(), w, resp)

@@ -368,10 +368,10 @@ func (c *SessionPerfCollector) GetAggregator(userName string) *UserTrafficAggreg
 func (c *SessionPerfCollector) flushMetricsToPrometheus() {
 	// 1. 同步 IPPool 指标
 	if c.ipPool != nil {
-		poolMetrics := c.ipPool.Metrics()
-		metrics.IPPoolTotalIPs.WithLabelValues(c.nodeID).Set(float64(poolMetrics.TotalIPCount))
-		metrics.IPPoolFreeIPs.WithLabelValues(c.nodeID).Set(float64(poolMetrics.FreeIPCount))
-		metrics.IPPoolTunnels.WithLabelValues(c.nodeID).Set(float64(poolMetrics.TunnelCount))
+		poolStats := c.ipPool.GetPoolStats()
+		metrics.IPPoolTotalIPs.WithLabelValues(c.nodeID).Set(float64(poolStats.TotalIPCount))
+		metrics.IPPoolFreeIPs.WithLabelValues(c.nodeID).Set(float64(poolStats.FreeIPCount))
+		metrics.IPPoolTunnels.WithLabelValues(c.nodeID).Set(float64(poolStats.TunnelCount))
 	}
 
 	// 2. 同步 SessionManager 指标 (UserStickySessions & UserEphemeralIPs)

@@ -36,7 +36,6 @@ const (
 	userSessionExpireInterval = 120
 	userSessionExpireDuration = 2 * time.Minute
 	acceptLockShards          = 16384
-	maxKeepaliveRegions       = 20
 	maxUserIPSessionIdleTime  = 5 * time.Minute
 )
 
@@ -646,24 +645,8 @@ func (tm *TunnelManager) keepalive() {
 		if tickCount > 10 {
 			stats := tm.ipPool.GetPoolStats()
 
-			lineInfo := ""
-			for line, nodes := range stats.LineNodes {
-				lineInfo += fmt.Sprintf("%s:%d ", line, nodes)
-			}
-
-			regionInfo := ""
-			for i, stat := range stats.RegionNodes {
-				if i >= maxKeepaliveRegions {
-					break
-				}
-				region := stat.Region
-				nodes := stat.NodeCount
-				freeCount := stats.RegionFreeIPs[region]
-				regionInfo += fmt.Sprintf("%s(nodes:%d,free:%d) ", region, nodes, freeCount)
-			}
-
-			logx.Infof("TunnelManager.keepalive lines:[ %s], regions:[ %s], tunnel count:%d/%d, cost:%v, ipCount:%d, freeCount:%d, blackCount:%d, assignedCount:%d, session len:%d",
-				lineInfo, regionInfo, count, stats.TunnelCount, time.Since(now), stats.TotalIPCount, stats.FreeIPCount, stats.BlacklistIPCount, stats.AssignedIPCount, tm.sessionManager.SessionLen())
+			logx.Infof("TunnelManager.keepalive tunnel count:%d/%d, cost:%v, ipCount:%d, freeCount:%d, blackCount:%d, assignedCount:%d, session len:%d",
+				count, stats.TunnelCount, time.Since(now), stats.TotalIPCount, stats.FreeIPCount, stats.BlacklistIPCount, stats.AssignedIPCount, tm.sessionManager.SessionLen())
 			tickCount = 0
 		}
 	}
