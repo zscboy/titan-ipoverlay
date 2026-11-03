@@ -113,6 +113,10 @@ func (s *HTTPServer) acceptLoop(listener net.Listener) {
 		if !s.trackConn(conn) {
 			return
 		}
+		if tc, ok := conn.(*net.TCPConn); ok {
+			_ = tc.SetKeepAlive(true)
+			_ = tc.SetKeepAlivePeriod(5 * time.Second)
+		}
 		go s.handleConn(conn)
 	}
 }
@@ -178,7 +182,10 @@ func (s *HTTPServer) handleConn(conn net.Conn) {
 		writeHTTPProxyError(conn, http.StatusBadGateway)
 		return
 	}
-	dialer := net.Dialer{Timeout: backendDialTimeout}
+	dialer := net.Dialer{
+		Timeout:   backendDialTimeout,
+		KeepAlive: 5 * time.Second,
+	}
 	backendConn, err := dialer.DialContext(s.ctx, "tcp", backend.Addr)
 	if err != nil {
 		logx.Errorf("HTTP dial backend %s failed: %v, source:%s", backend.Addr, err, conn.RemoteAddr())

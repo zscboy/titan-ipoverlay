@@ -116,6 +116,10 @@ func (s *Socks5Server) acceptLoop(listener *net.TCPListener) {
 		if !s.trackConn(conn) {
 			return
 		}
+		if tc, ok := conn.(*net.TCPConn); ok {
+			_ = tc.SetKeepAlive(true)
+			_ = tc.SetKeepAlivePeriod(5 * time.Second)
+		}
 		go s.handleConn(conn)
 	}
 }
@@ -253,7 +257,10 @@ func (s *Socks5Server) handleConn(conn net.Conn) {
 		writeSocks5Reply(conn, failure)
 		return
 	}
-	dialer := net.Dialer{Timeout: backendDialTimeout}
+	dialer := net.Dialer{
+		Timeout:   backendDialTimeout,
+		KeepAlive: 5 * time.Second,
+	}
 	backendConn, err := dialer.DialContext(s.ctx, "tcp", backend.Addr)
 	if err != nil {
 		logx.Errorf("SOCKS5 dial POP %s failed: %v", backend.Addr, err)
