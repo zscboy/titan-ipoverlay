@@ -18,6 +18,7 @@ type SessionEntry struct {
 type Router struct {
 	mu          sync.RWMutex
 	pools       map[string]*backendPool
+	regionPools map[string]*backendPool
 	cache       map[sessionKey]*SessionEntry
 	timeout     time.Duration
 	stopJanitor chan struct{}
@@ -27,6 +28,7 @@ type sessionKey struct {
 	User     string
 	Session  string
 	Protocol string
+	Region   string
 }
 
 type backendPool struct {
@@ -34,12 +36,17 @@ type backendPool struct {
 	rrIndex  uint64
 }
 
-func NewRouter(backends []BackendInfo, timeout, cleanupInterval time.Duration) *Router {
+func NewRouter(backends []BackendInfo, timeout, cleanupInterval time.Duration, regionBackends ...[]BackendInfo) *Router {
 	if cleanupInterval <= 0 {
 		cleanupInterval = defaultRouterCleanupInterval
 	}
+	var rBackends []BackendInfo
+	if len(regionBackends) > 0 {
+		rBackends = regionBackends[0]
+	}
 	r := &Router{
 		pools:       map[string]*backendPool{"": {backends: backends}},
+		regionPools: map[string]*backendPool{"": {backends: rBackends}},
 		cache:       make(map[sessionKey]*SessionEntry),
 		timeout:     timeout,
 		stopJanitor: make(chan struct{}),
@@ -49,6 +56,14 @@ func NewRouter(backends []BackendInfo, timeout, cleanupInterval time.Duration) *
 		if pool == nil {
 			pool = &backendPool{}
 			r.pools[backend.Type] = pool
+		}
+		pool.backends = append(pool.backends, backend)
+	}
+	for _, backend := range rBackends {
+		pool := r.regionPools[backend.Type]
+		if pool == nil {
+			pool = &backendPool{}
+			r.regionPools[backend.Type] = pool
 		}
 		pool.backends = append(pool.backends, backend)
 	}
@@ -69,33 +84,58 @@ func (r *Router) HasBackendProtocol(protocol string) bool {
 	return pool != nil && len(pool.backends) > 0
 }
 
-func (r *Router) SelectBackendForProtocol(username, session, protocol string) (BackendInfo, error) {
+func parseRegion(username string) string {
+	idx := strings.Index(username, "-region-")
+	if idx == -1 {
+		return ""
+	}
+	part := username[idx+len("-region-"):]
+	if dashIdx := strings.Index(part, "-"); dashIdx != -1 {
+		return part[:dashIdx]
+	}
+	return part
+}
+
+func (r *Router) pickBackend(protocol, region string) (BackendInfo, error) {
+	if region != "" {
+		if rPool := r.regionPools[protocol]; rPool != nil && len(rPool.backends) > 0 {
+			idx := atomic.AddUint64(&rPool.rrIndex, 1) - 1
+			backend := rPool.backends[idx%uint64(len(rPool.backends))]
+			logx.Debugf("Router: pickBackend - region %q selected: %s://%s", region, backend.Type, backend.Addr)
+			return backend, nil
+		}
+	}
+
 	pool := r.pools[protocol]
 	if pool == nil || len(pool.backends) == 0 {
 		return BackendInfo{}, fmt.Errorf("no backends configured for protocol %q", protocol)
 	}
+	idx := atomic.AddUint64(&pool.rrIndex, 1) - 1
+	backend := pool.backends[idx%uint64(len(pool.backends))]
+	logx.Debugf("Router: pickBackend - default selected: %s://%s", backend.Type, backend.Addr)
+	return backend, nil
+}
 
-	// Case 1: No session -> direct Round-Robin
+func (r *Router) SelectBackendForProtocol(username, session, protocol string) (BackendInfo, error) {
+	region := parseRegion(username)
+
+	// Case 1: No session -> atomic Round-Robin, no mutex, maximum concurrency
 	if session == "" {
-		idx := atomic.AddUint64(&pool.rrIndex, 1) - 1
-		backend := pool.backends[idx%uint64(len(pool.backends))]
-		logx.Debugf("Router: SelectBackend - empty session, round-robin selected: %s://%s", backend.Type, backend.Addr)
-		return backend, nil
+		return r.pickBackend(protocol, region)
 	}
 
-	// Extract real username to associate session with the specific user
+	// Case 2: Session exists -> maintain exit IP
 	realUser := username
 	parts := strings.Split(username, "-")
 	if len(parts) > 0 {
 		realUser = parts[0]
 	}
-	cacheKey := sessionKey{User: realUser, Session: session, Protocol: protocol}
+	cacheKey := sessionKey{User: realUser, Session: session, Protocol: protocol, Region: region}
 
-	// Case 2: Session exists -> check Cache (Read Lock only)
+	// 2.1 Read lock check
 	r.mu.RLock()
 	entry, ok := r.cache[cacheKey]
 	if ok {
-		// Update last active time atomically without upgrading to Write Lock
 		atomic.StoreInt64(&entry.LastActive, time.Now().Unix())
 		backend := entry.Backend
 		r.mu.RUnlock()
@@ -104,27 +144,29 @@ func (r *Router) SelectBackendForProtocol(username, session, protocol string) (B
 	}
 	r.mu.RUnlock()
 
-	// Case 3: Session Cache Miss -> Write Lock
+	// 2.2 Cache miss -> acquire Write Lock
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	// Double check under write lock
+	// 2.3 Double-Checked Locking: concurrent requests with identical key will hit here
 	if entry, ok = r.cache[cacheKey]; ok {
 		atomic.StoreInt64(&entry.LastActive, time.Now().Unix())
 		return entry.Backend, nil
 	}
 
-	// Round-Robin to select backend
-	idx := atomic.AddUint64(&pool.rrIndex, 1) - 1
-	backend := pool.backends[idx%uint64(len(pool.backends))]
+	// 2.4 Only pick and increment round-robin counter when genuinely creating a new session
+	candidate, err := r.pickBackend(protocol, region)
+	if err != nil {
+		return BackendInfo{}, err
+	}
 
 	r.cache[cacheKey] = &SessionEntry{
-		Backend:    backend,
+		Backend:    candidate,
 		LastActive: time.Now().Unix(),
 	}
 
-	logx.Infof("Router: SelectBackend - cache miss for user session %v, assigned and cached: %s://%s", cacheKey, backend.Type, backend.Addr)
-	return backend, nil
+	logx.Infof("Router: SelectBackend - cache miss for user session %v, assigned and cached: %s://%s", cacheKey, candidate.Type, candidate.Addr)
+	return candidate, nil
 }
 
 func (r *Router) startJanitor(interval time.Duration) {

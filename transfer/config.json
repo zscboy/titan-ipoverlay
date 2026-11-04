@@ -6,6 +6,10 @@
     "http://127.0.0.1:8080",
     "socks5://127.0.0.1:10802"
   ],
+  "region_backends": [
+    "socks5://127.0.0.1:10803",
+    "http://127.0.0.1:8081"
+  ],
   "session_timeout": "12h",
   "router_cleanup_interval": "30m",
   "read_limit_bytes_per_sec": 62500000,
