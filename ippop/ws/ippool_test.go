@@ -93,10 +93,10 @@ func TestIPPool_AcquirePollingIP_Region(t *testing.T) {
 		t.Fatalf("expected hk-1 tunnel, got %v", tHK)
 	}
 
-	// 3. Polling for non-existent region
-	_, tNil := pool.AcquirePollingIP("jp")
-	if tNil != nil {
-		t.Fatalf("expected nil tunnel for region jp, got %v", tNil)
+	// 3. Polling for non-existent region: should fall back to global freeList
+	_, tFallback := pool.AcquirePollingIP("jp")
+	if tFallback == nil {
+		t.Fatalf("expected fallback tunnel for non-existent region jp, got nil")
 	}
 
 	// 4. Polling without region

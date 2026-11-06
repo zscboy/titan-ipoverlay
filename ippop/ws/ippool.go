@@ -417,20 +417,19 @@ func (p *IPPool) GetFreeIPsFromHead(count int) []types.FreeIPInfo {
 }
 
 // AcquirePollingIP picks an IP for polling mode in O(1) and rotates it to the back.
-// If region is specified, it picks from regionFreeList for that region.
+// If region is specified, it picks from regionFreeList for that region;
+// if the region does not exist or has no free IPs, it falls back to the global freeList.
 func (p *IPPool) AcquirePollingIP(region string) (string, *Tunnel) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	var element *list.Element
 	if region != "" {
-		l, ok := p.regionFreeList[region]
-		if !ok || l.Len() == 0 {
-			logx.Errorf("AcquirePollingIP: region %s not found in free pool", region)
-			return "", nil
+		if l, ok := p.regionFreeList[region]; ok && l.Len() > 0 {
+			element = l.Front()
 		}
-		element = l.Front()
-	} else {
+	}
+	if element == nil {
 		element = p.freeList.Front()
 	}
 
