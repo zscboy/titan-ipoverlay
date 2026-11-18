@@ -198,6 +198,19 @@ func main() {
 		// httpProxyServer := httpproxy.NewServer(c.HTTPProxy, c.Redis)
 		httpProxyServer := httpproxy.NewServer(c.HTTPProxy, tunMgr)
 		group.Add(httpProxyServer)
+		logx.Infof("Starting http proxy server at %s", c.HTTPProxy)
+	}
+
+	if len(c.HTTPProxy2) > 0 {
+		httpProxyServer2 := httpproxy.NewServer(c.HTTPProxy2, tunMgr)
+		group.Add(httpProxyServer2)
+		logx.Infof("Starting http proxy server 2 at %s", c.HTTPProxy2)
+	}
+
+	if len(c.HTTPProxy3) > 0 {
+		httpProxyServer3 := httpproxy.NewServer(c.HTTPProxy3, tunMgr)
+		group.Add(httpProxyServer3)
+		logx.Infof("Starting http proxy server 3 at %s", c.HTTPProxy3)
 	}
 
 	logx.Infof("Starting ws server at %s:%d", c.WS.Host, c.WS.Port)

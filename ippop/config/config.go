@@ -129,6 +129,10 @@ type Config struct {
 	//lint:ignore SA5008 go-zero allows "optional" in struct tags
 	HTTPProxy string `json:",optional"`
 	//lint:ignore SA5008 go-zero allows "optional" in struct tags
+	HTTPProxy2 string `json:",optional"`
+	//lint:ignore SA5008 go-zero allows "optional" in struct tags
+	HTTPProxy3 string `json:",optional"`
+	//lint:ignore SA5008 go-zero allows "optional" in struct tags
 	GeoIP GeoIP `json:",optional"`
 	//lint:ignore SA5008 go-zero allows "optional" in struct tags
 	Pprof Pprof `json:",optional"`
