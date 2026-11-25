@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"time"
 	"titan-ipoverlay/ippop/ws"
 
 	"github.com/zeromicro/go-zero/core/logx"
@@ -39,8 +40,10 @@ func (s *Server) Start() {
 	}
 
 	s.server = &http.Server{
-		Addr:    s.addr,
-		Handler: s.Handler,
+		Addr:              s.addr,
+		Handler:           s.Handler,
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	go func() {
@@ -60,7 +63,7 @@ func (s *Server) Stop() {
 
 	log.Println("Shutting down server...")
 	if err := s.server.Shutdown(context.TODO()); err != nil {
-		logx.Error("server shutdown failed: %v", err)
+		logx.Errorf("server shutdown failed: %v", err)
 	}
 
 }

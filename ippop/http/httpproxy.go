@@ -73,12 +73,19 @@ func (p *HttpProxy) handleHTTPS(w http.ResponseWriter, r *http.Request, user *Us
 		return
 	}
 	defer conn.Close()
-
-	_, _ = conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+	_ = conn.SetDeadline(time.Time{})
 
 	tcpConn, ok := conn.(*net.TCPConn)
 	if !ok {
 		logx.Errorf("not a tcp connection")
+		return
+	}
+
+	_ = tcpConn.SetKeepAlive(true)
+	_ = tcpConn.SetKeepAlivePeriod(5 * time.Second)
+	_ = tcpConn.SetNoDelay(true)
+
+	if _, err := conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
 		return
 	}
 
@@ -88,6 +95,7 @@ func (p *HttpProxy) handleHTTPS(w http.ResponseWriter, r *http.Request, user *Us
 		Username:       user.username,
 		Session:        user.session,
 		SessTime:       user.sessTime,
+		Region:         user.region,
 		ConnCreateTime: time.Now(),
 	})
 }
@@ -112,6 +120,7 @@ func (p *HttpProxy) handleHTTP(w http.ResponseWriter, r *http.Request, user *Use
 		return
 	}
 	defer conn.Close()
+	_ = conn.SetDeadline(time.Time{})
 
 	// Reconstruct the request
 	r.Header.Del("Proxy-Authorization")
@@ -128,6 +137,10 @@ func (p *HttpProxy) handleHTTP(w http.ResponseWriter, r *http.Request, user *Use
 		logx.Errorf("not a tcp connection")
 		return
 	}
+
+	_ = tcpConn.SetKeepAlive(true)
+	_ = tcpConn.SetKeepAlivePeriod(5 * time.Second)
+	_ = tcpConn.SetNoDelay(true)
 
 	err = p.tunMgr.HandleSocks5TCP(tcpConn, &socks5.SocksTargetInfo{
 		DomainName:     host,

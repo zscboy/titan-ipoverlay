@@ -28,6 +28,7 @@ const (
 	limitRateBurst  = 128 * 1024
 	failureCostTime = 600 // 600ms
 	waitPongTimeout = 15
+	wsWriteTimeout  = 15 * time.Second
 )
 
 type TunOptions struct {
@@ -180,7 +181,7 @@ func (t *Tunnel) writePong(msg []byte) error {
 	if t.conn == nil {
 		return fmt.Errorf("writePong, t.conn == nil, id:%s", t.opts.Id)
 	}
-	// t.conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	_ = t.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 	return t.conn.WriteMessage(websocket.PongMessage, msg)
 }
 
@@ -192,7 +193,7 @@ func (t *Tunnel) writePing(msg []byte) error {
 		return fmt.Errorf("writePing, t.conn == nil, id:%s", t.opts.Id)
 	}
 
-	// t.conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	_ = t.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 	return t.conn.WriteMessage(websocket.PingMessage, msg)
 }
 
@@ -414,6 +415,11 @@ func (t *Tunnel) onProxySessionCreateReply(sessionID string, payload []byte) err
 		logx.Debugf("Tunnel %s %s onProxySessionCreateReply, create session %s success", t.opts.Id, t.opts.IP, sessionID)
 	} else {
 		logx.Errorf("Tunnel %s %s onProxySessionCreateReply, create session %s failed: %s", t.opts.Id, t.opts.IP, sessionID, reply.ErrMsg)
+		if v, loaded := t.proxys.LoadAndDelete(sessionID); loaded && v != nil {
+			if session, ok := v.(*TCPProxy); ok {
+				session.closeByIotClient()
+			}
+		}
 	}
 	return nil
 }
@@ -563,6 +569,7 @@ func (t *Tunnel) acceptSocks5TCPConn(conn net.Conn, targetInfo *socks5.SocksTarg
 	err := t.createClientWithDest(&pb.DestAddr{Addr: addr}, sessionID)
 	if err != nil {
 		t.proxys.Delete(sessionID)
+		proxyTCP.close()
 		logx.Errorf("[ProxySession: %s] Tunnel.acceptSocks5TCPConn client create by Domain failed, user:%s, cost:%dms, addr:%s, err:%v, tun:%s ip:%s", sessionID, targetInfo.Username, time.Since(now).Milliseconds(), addr, err, t.opts.Id, t.opts.IP)
 		return fmt.Errorf("Tunnel.acceptSocks5TCPConn client create by Domain failed, user:%s, socks5-session:%s, cost:%dms, addr:%s, err:%v, tun:%s ip:%s tunnel-session:%s", targetInfo.Username, targetInfo.Session, time.Since(now).Milliseconds(), addr, err, t.opts.Id, t.opts.IP, sessionID)
 	}
@@ -703,8 +710,7 @@ func (t *Tunnel) keepalive() {
 
 	// If waitPong is 0, it means a message was received recently (passive keepalive).
 	// We can skip sending an active Ping this time and increment waitPong.
-	if t.waitPong.Load() == 0 {
-		t.waitPong.Add(1)
+	if t.waitPong.Add(1) == 1 {
 		return
 	}
 
@@ -714,13 +720,8 @@ func (t *Tunnel) keepalive() {
 
 	if err := t.writePing(b); err != nil {
 		logx.Errorf("Tunnel %s %s keepalive writePing failed:%v", t.opts.Id, t.opts.IP, err.Error())
+		t.close()
 	}
-
-	// if t.waitPong > 3 {
-	// 	logx.Debugf("tunnel %s keepalive send ping, waitPong:%d, delay:%d", t.opts.Id, t.waitPong, t.delay)
-	// }
-
-	t.waitPong.Add(1)
 }
 
 func (t *Tunnel) write(msg []byte) error {
@@ -778,6 +779,7 @@ func (t *Tunnel) writeMessageWithLimitRate(messageType int, data []byte) error {
 		writeLimiter.WaitN(context.TODO(), len(data))
 	}
 
+	_ = t.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 	return t.conn.WriteMessage(messageType, data)
 }
 

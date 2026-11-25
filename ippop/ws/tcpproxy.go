@@ -12,19 +12,21 @@ import (
 )
 
 type TCPProxy struct {
-	id              string
-	conn            net.Conn
-	tunnel          *Tunnel
-	userName        string
-	targetDomain    string // 目标域名
-	isCloseByClient bool
-	activeTime      time.Time
-	done            chan struct{}
-	closeOnce       sync.Once
-	perfStats       *SessionPerfStats // 性能统计
-	downloadTraffic int64
-	uploadTraffic   int64
-	userBuckets     *DownloadBucketStats
+	id               string
+	conn             net.Conn
+	tunnel           *Tunnel
+	userName         string
+	targetDomain     string // 目标域名
+	isCloseByClient  bool
+	clientHalfClosed atomic.Bool
+	remoteHalfClosed atomic.Bool
+	activeTime       time.Time
+	done             chan struct{}
+	closeOnce        sync.Once
+	perfStats        *SessionPerfStats // 性能统计
+	downloadTraffic  int64
+	uploadTraffic    int64
+	userBuckets      *DownloadBucketStats
 }
 
 func newTCPProxy(id string, conn net.Conn, t *Tunnel, userName, targetDomain string) *TCPProxy {
@@ -91,10 +93,19 @@ func (proxy *TCPProxy) closeWrite() error {
 		return fmt.Errorf("session %s conn == nil", proxy.id)
 	}
 
+	proxy.remoteHalfClosed.Store(true)
+	if proxy.clientHalfClosed.Load() {
+		proxy.tunnel.proxys.Delete(proxy.id)
+		proxy.close()
+		return nil
+	}
+
 	conn := proxy.conn
 	if tcpConn, ok := conn.(*net.TCPConn); ok {
 		if err := tcpConn.CloseWrite(); err != nil {
 			logx.Errorf("[ProxySession: %s] CloseWrite failed: %v", proxy.id, err)
+			proxy.tunnel.proxys.Delete(proxy.id)
+			proxy.close()
 			return err
 		}
 		logx.Infof("[ProxySession: %s] CloseWrite: write direction closed successfully", proxy.id)
@@ -124,6 +135,8 @@ func (proxy *TCPProxy) write(data []byte, t2StartTime time.Time) error {
 	_, err := proxy.conn.Write(data)
 	if err != nil {
 		logx.Errorf("[ProxySession: %s] SOCKS5 write error: %v", proxy.id, err)
+		proxy.close()
+		proxy.tunnel.onProxyTCPConnClose(proxy.id)
 		return err
 	}
 
@@ -157,8 +170,8 @@ func (proxy *TCPProxy) waitHalfCloseTimeout() {
 		case <-ticker.C:
 			if time.Since(proxy.activeTime) > timeout {
 				logx.Errorf("[ProxySession: %s] half-close idle timeout %f, will delete it", proxy.id, time.Since(proxy.activeTime).Seconds())
-				proxy.tunnel.onProxyTCPConnClose(proxy.id)
 				proxy.close()
+				proxy.tunnel.onProxyTCPConnClose(proxy.id)
 				return
 			}
 		}
@@ -166,6 +179,7 @@ func (proxy *TCPProxy) waitHalfCloseTimeout() {
 }
 
 func (proxy *TCPProxy) proxyConn() error {
+	defer proxy.close()
 	conn := proxy.conn
 
 	buf := make([]byte, 32*1024)
@@ -175,18 +189,28 @@ func (proxy *TCPProxy) proxyConn() error {
 
 		if err != nil {
 			if err == io.EOF && proxy.tunnel.isNodeVersionGreatThanV100() {
+				proxy.clientHalfClosed.Store(true)
+				if proxy.remoteHalfClosed.Load() {
+					logx.Infof("[ProxySession: %s] both sides half-closed, closing session", proxy.id)
+					proxy.close()
+					if !proxy.isCloseByClient {
+						proxy.tunnel.onProxyTCPConnClose(proxy.id)
+					}
+					return nil
+				}
+
 				logx.Infof("[ProxySession: %s] SOCKS5 client closed write direction (EOF)", proxy.id)
 
 				proxy.tunnel.onProxyTCPConnHalfClose(proxy.id)
-				go proxy.waitHalfCloseTimeout()
+				proxy.waitHalfCloseTimeout()
 				return nil
 			}
 
 			logx.Infof("[ProxySession: %s] Tunnel %s proxy.proxyConn error user %s: %v", proxy.id, proxy.tunnel.opts.Id, proxy.userName, err)
+			proxy.close()
 			if !proxy.isCloseByClient {
 				proxy.tunnel.onProxyTCPConnClose(proxy.id)
 			}
-			proxy.close()
 			return nil
 		}
 
