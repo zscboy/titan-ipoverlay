@@ -28,7 +28,7 @@ const (
 	limitRateBurst  = 128 * 1024
 	failureCostTime = 600 // 600ms
 	waitPongTimeout = 15
-	wsWriteTimeout  = 15 * time.Second
+	wsWriteTimeout  = 3 * time.Second
 )
 
 type TunOptions struct {
@@ -175,26 +175,51 @@ func (t *Tunnel) setRateLimit(downloadRateLimit, uploadRateLimit int64) {
 }
 
 func (t *Tunnel) writePong(msg []byte) error {
-	t.writeLock.Lock()
+	if t.closed.Load() {
+		return net.ErrClosed
+	}
+	if !t.writeLock.TryLock() {
+		return nil
+	}
 	defer t.writeLock.Unlock()
 
+	if t.closed.Load() {
+		return net.ErrClosed
+	}
 	if t.conn == nil {
 		return fmt.Errorf("writePong, t.conn == nil, id:%s", t.opts.Id)
 	}
+
 	_ = t.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
-	return t.conn.WriteMessage(websocket.PongMessage, msg)
+	err := t.conn.WriteMessage(websocket.PongMessage, msg)
+	if err != nil {
+		t.close()
+	}
+	return err
 }
 
 func (t *Tunnel) writePing(msg []byte) error {
-	t.writeLock.Lock()
+	if t.closed.Load() {
+		return net.ErrClosed
+	}
+	if !t.writeLock.TryLock() {
+		return nil
+	}
 	defer t.writeLock.Unlock()
 
+	if t.closed.Load() {
+		return net.ErrClosed
+	}
 	if t.conn == nil {
 		return fmt.Errorf("writePing, t.conn == nil, id:%s", t.opts.Id)
 	}
 
 	_ = t.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
-	return t.conn.WriteMessage(websocket.PingMessage, msg)
+	err := t.conn.WriteMessage(websocket.PingMessage, msg)
+	if err != nil {
+		t.close()
+	}
+	return err
 }
 
 func (t *Tunnel) onPong(data []byte) {
@@ -720,14 +745,10 @@ func (t *Tunnel) keepalive() {
 
 	if err := t.writePing(b); err != nil {
 		logx.Errorf("Tunnel %s %s keepalive writePing failed:%v", t.opts.Id, t.opts.IP, err.Error())
-		t.close()
 	}
 }
 
 func (t *Tunnel) write(msg []byte) error {
-	t.writeLock.Lock()
-	defer t.writeLock.Unlock()
-
 	return t.writeMessageWithLimitRate(websocket.BinaryMessage, msg)
 }
 
@@ -779,8 +800,19 @@ func (t *Tunnel) writeMessageWithLimitRate(messageType int, data []byte) error {
 		writeLimiter.WaitN(context.TODO(), len(data))
 	}
 
+	t.writeLock.Lock()
+	defer t.writeLock.Unlock()
+
+	if t.closed.Load() {
+		return net.ErrClosed
+	}
+
 	_ = t.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
-	return t.conn.WriteMessage(messageType, data)
+	err := t.conn.WriteMessage(messageType, data)
+	if err != nil {
+		t.close()
+	}
+	return err
 }
 
 func (t *Tunnel) waitClose() {

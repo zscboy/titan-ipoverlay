@@ -617,8 +617,8 @@ func (tm *TunnelManager) HandleUserAuth(userName, password string) error {
 }
 
 func (tm *TunnelManager) keepalive() {
-	const workerCount = 16
-	taskCh := make(chan *Tunnel, workerCount*2)
+	const workerCount = 64
+	taskCh := make(chan *Tunnel, 1024)
 	for i := 0; i < workerCount; i++ {
 		go func() {
 			for t := range taskCh {
