@@ -534,7 +534,7 @@ func (tm *TunnelManager) HandleTCPConnect(tcpConn *net.TCPConn, targetInfo *sock
 		if userSession != nil {
 			userSession.ResetError()
 		}
-		logx.Infof("[ProxySession: %s] user:%s session:%s region:%s HandleTCPConnect completed successfully, tunnel:%s, target:%s:%s, source:%s", proxySessionID, targetInfo.Username, targetInfo.Session, targetInfo.Region, tun.opts.Id, targetInfo.DomainName, targetInfo.Port, tcpConn.RemoteAddr().String())
+		logx.Infof("[ProxySession: %s] user:%s session:%s region:%s HandleTCPConnect completed successfully, tunnel:%s, target:%s:%d, source:%s", proxySessionID, targetInfo.Username, targetInfo.Session, targetInfo.Region, tun.opts.Id, targetInfo.DomainName, targetInfo.Port, tcpConn.RemoteAddr().String())
 	}
 	return err
 }
