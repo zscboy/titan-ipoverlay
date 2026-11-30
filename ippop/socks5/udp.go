@@ -87,14 +87,23 @@ func (udp *UDPServer) handleUDPConn(src *net.UDPAddr, data []byte) error {
 
 	dest := toAddress(datagram.atyp, datagram.dstAddr, datagram.dstPort)
 
+	host, _, err := net.SplitHostPort(dest)
+	if err != nil {
+		logx.Errorf("UDPServer %s handleUDPConn: SplitHostPort %s failed: %v", udp.id, dest, err)
+		return err
+	}
+	if err := ValidateTargetHost(host); err != nil {
+		return fmt.Errorf("UDPServer.handleUDPConn rejected target %s: %w", dest, err)
+	}
+
 	udpAddr, err := net.ResolveUDPAddr("udp", dest)
 	if err != nil {
 		logx.Errorf("UDPServer %s handleUDPConn: ResolveUDPAddr %s failed: %v", udp.id, dest, err)
 		return err
 	}
 
-	if udpAddr.IP.IsLoopback() || udpAddr.IP.IsPrivate() || udpAddr.IP.IsMulticast() || udpAddr.IP.IsLinkLocalMulticast() {
-		return fmt.Errorf("UDPServer.handleUDPConn not support ip %s", udpAddr.IP.String())
+	if err := ValidateTargetIP(udpAddr.IP); err != nil {
+		return fmt.Errorf("UDPServer.handleUDPConn rejected resolved ip %s for %s: %w", udpAddr.IP.String(), dest, err)
 	}
 
 	udpInfo := &Socks5UDPInfo{UDPServerID: udp.id, Src: src.String(), Dest: dest, UserName: udp.user}

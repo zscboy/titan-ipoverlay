@@ -60,6 +60,11 @@ func (p *HttpProxy) handleHTTPS(w http.ResponseWriter, r *http.Request, user *Us
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if err := socks5.ValidateTargetHost(host); err != nil {
+		logx.Errorf("HttpProxy.handleHTTPS rejected target %s:%d user %s remote %s: %v", host, port, user.username, r.RemoteAddr, err)
+		http.Error(w, "Forbidden target host", http.StatusForbidden)
+		return
+	}
 
 	hij, ok := w.(http.Hijacker)
 	if !ok {
@@ -105,6 +110,11 @@ func (p *HttpProxy) handleHTTP(w http.ResponseWriter, r *http.Request, user *Use
 	host, port, err := p.parseHostPort(r.Host, 80)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := socks5.ValidateTargetHost(host); err != nil {
+		logx.Errorf("HttpProxy.handleHTTP rejected target %s:%d user %s remote %s: %v", host, port, user.username, r.RemoteAddr, err)
+		http.Error(w, "Forbidden target host", http.StatusForbidden)
 		return
 	}
 
@@ -161,7 +171,11 @@ func (p *HttpProxy) parseHostPort(hostPort string, defaultPort int) (string, int
 	host, portStr, err := net.SplitHostPort(hostPort)
 	if err != nil {
 		if strings.Contains(err.Error(), "missing port") {
-			return hostPort, defaultPort, nil
+			host = strings.TrimSpace(hostPort)
+			if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+				host = host[1 : len(host)-1]
+			}
+			return host, defaultPort, nil
 		}
 		return hostPort, 0, err
 	}
