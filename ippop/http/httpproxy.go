@@ -94,7 +94,7 @@ func (p *HttpProxy) handleHTTPS(w http.ResponseWriter, r *http.Request, user *Us
 		return
 	}
 
-	p.tunMgr.HandleSocks5TCP(tcpConn, &socks5.SocksTargetInfo{
+	p.tunMgr.HandleTCPConnect(tcpConn, &socks5.SocksTargetInfo{
 		DomainName:     host,
 		Port:           port,
 		Username:       user.username,
@@ -152,7 +152,7 @@ func (p *HttpProxy) handleHTTP(w http.ResponseWriter, r *http.Request, user *Use
 	_ = tcpConn.SetKeepAlivePeriod(5 * time.Second)
 	_ = tcpConn.SetNoDelay(true)
 
-	err = p.tunMgr.HandleSocks5TCP(tcpConn, &socks5.SocksTargetInfo{
+	err = p.tunMgr.HandleTCPConnect(tcpConn, &socks5.SocksTargetInfo{
 		DomainName:     host,
 		Port:           port,
 		Username:       user.username,

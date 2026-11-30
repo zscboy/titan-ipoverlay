@@ -465,7 +465,7 @@ func (tm *TunnelManager) getTunnelByUser(user *model.User) (*Tunnel, error) {
 // NodeSource interface implementation, helper methods, and RPC interface implementations
 // have been moved to tunmgr_alloc.go and tunmgr_rpc.go respectively.
 
-func (tm *TunnelManager) HandleSocks5TCP(tcpConn *net.TCPConn, targetInfo *socks5.SocksTargetInfo) (err error) {
+func (tm *TunnelManager) HandleTCPConnect(tcpConn *net.TCPConn, targetInfo *socks5.SocksTargetInfo) (err error) {
 	proxySessionID := uuid.NewString()
 
 	// logx.Infof("[ProxySession: %s] HandleSocks5TCP start: user %s, DomainName %s, port %d, remote:%s, connCount:%d, connTime:%d",
@@ -517,8 +517,8 @@ func (tm *TunnelManager) HandleSocks5TCP(tcpConn *net.TCPConn, targetInfo *socks
 		return fmt.Errorf("can not allocate tunnel, user %s", targetInfo.Username)
 	}
 
-	logx.Infof("[ProxySession: %s] HandleSocks5TCP: user %s session [%s] region [%s] sessionTime [%f s] allocated on node %s, target %s:%d, remote %s",
-		proxySessionID, targetInfo.Username, targetInfo.Session, targetInfo.Region, targetInfo.SessTime.Seconds(), tun.opts.Id, targetInfo.DomainName, targetInfo.Port, tcpConn.RemoteAddr().String())
+	// logx.Infof("[ProxySession: %s] HandleSocks5TCP: user %s session [%s] region [%s] sessionTime [%f s] allocated on node %s, target %s:%d, remote %s",
+	// 	proxySessionID, targetInfo.Username, targetInfo.Session, targetInfo.Region, targetInfo.SessTime.Seconds(), tun.opts.Id, targetInfo.DomainName, targetInfo.Port, tcpConn.RemoteAddr().String())
 
 	if userSession != nil {
 		defer tm.sessionManager.Decrement(userSession)
@@ -529,12 +529,12 @@ func (tm *TunnelManager) HandleSocks5TCP(tcpConn *net.TCPConn, targetInfo *socks
 		if userSession != nil {
 			userSession.ReportError()
 		}
-		logx.Errorf("[ProxySession: %s] acceptSocks5TCPConn failed: %v", proxySessionID, err)
+		logx.Errorf("[ProxySession: %s] HandleTCPConnect failed: %v", proxySessionID, err)
 	} else {
 		if userSession != nil {
 			userSession.ResetError()
 		}
-		logx.Infof("[ProxySession: %s] acceptSocks5TCPConn completed successfully", proxySessionID)
+		logx.Infof("[ProxySession: %s] user:%s session:%s region:%s HandleTCPConnect completed successfully, tunnel:%s, target:%s:%s, source:%s", proxySessionID, targetInfo.Username, targetInfo.Session, targetInfo.Region, tun.opts.Id, targetInfo.DomainName, targetInfo.Port, tcpConn.RemoteAddr().String())
 	}
 	return err
 }

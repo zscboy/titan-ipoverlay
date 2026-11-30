@@ -595,8 +595,7 @@ func (t *Tunnel) acceptSocks5TCPConn(conn net.Conn, targetInfo *socks5.SocksTarg
 	if err != nil {
 		t.proxys.Delete(sessionID)
 		proxyTCP.close()
-		logx.Errorf("[ProxySession: %s] Tunnel.acceptSocks5TCPConn client create by Domain failed, user:%s, cost:%dms, addr:%s, err:%v, tun:%s ip:%s", sessionID, targetInfo.Username, time.Since(now).Milliseconds(), addr, err, t.opts.Id, t.opts.IP)
-		return fmt.Errorf("Tunnel.acceptSocks5TCPConn client create by Domain failed, user:%s, socks5-session:%s, cost:%dms, addr:%s, err:%v, tun:%s ip:%s tunnel-session:%s", targetInfo.Username, targetInfo.Session, time.Since(now).Milliseconds(), addr, err, t.opts.Id, t.opts.IP, sessionID)
+		return fmt.Errorf("Tunnel.acceptSocks5TCPConn client create by Domain failed, user:%s, socks5-session:%s, region:%s, cost:%dms, target:%s, source:%s, tun:%s, err:%v,", targetInfo.Username, targetInfo.Session, t.opts.Region, time.Since(now).Milliseconds(), addr, conn.RemoteAddr().String(), t.opts.Id, err)
 	}
 
 	if len(targetInfo.ExtraBytes) > 0 {

@@ -20,7 +20,7 @@ const (
 )
 
 type Socks5Handler interface {
-	HandleSocks5TCP(*net.TCPConn, *SocksTargetInfo) error
+	HandleTCPConnect(*net.TCPConn, *SocksTargetInfo) error
 	HandleSocks5UDP(udpConn UDPConn, udpInfo *Socks5UDPInfo, data []byte) error
 	HandleUserAuth(username, password string) error
 }
@@ -410,7 +410,7 @@ func (socks5Server *Socks5Server) handleSocks5Connect(req *request) error {
 		return fmt.Errorf("failed to send reply to socks5 client: %v", err)
 	}
 
-	return socks5Server.opts.Handler.HandleSocks5TCP(tcpConn, targetInfo)
+	return socks5Server.opts.Handler.HandleTCPConnect(tcpConn, targetInfo)
 }
 
 func (socks5Server *Socks5Server) handleSocks5Bind(req *request) error {
