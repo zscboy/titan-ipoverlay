@@ -1,18 +1,17 @@
 package ws
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"sync"
 	"sync/atomic"
 	"time"
 	"titan-ipoverlay/ippop/socks5"
 	"titan-ipoverlay/ippop/ws/pb"
-	"unsafe"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -304,10 +303,12 @@ func (t *Tunnel) qosMonitor() {
 }
 
 func (t *Tunnel) serve() {
+	// The single reader owns this buffer. onMessage must finish before reuse.
+	var receive receiveBuffer
 	go t.qosMonitor()
 	for {
 		// T1 开始：由 readMessageWithLimitRate 内部精确捕获消息到达时间
-		_, message, t1StartTime, t1EndTime, err := t.readMessageWithLimitRate()
+		_, message, t1StartTime, t1EndTime, err := t.readMessageWithLimitRate(&receive)
 		if err != nil {
 			if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway, websocket.CloseNoStatusReceived) {
 				logx.Infof("Tunnel %s %s closed: %v", t.opts.Id, t.opts.IP, err)
@@ -323,6 +324,7 @@ func (t *Tunnel) serve() {
 
 		// T2 开始：protobuf 解码和消息处理
 		err = t.onMessage(message, t1StartTime, t1EndTime, rawMessageSize)
+		receive.release()
 		if err != nil {
 			logx.Errorf("Tunnel %s %s onMessage failed: %v", t.opts.Id, t.opts.IP, err)
 		}
@@ -338,7 +340,7 @@ func (t *Tunnel) onMessage(data []byte, t1StartTime time.Time, t1EndTime time.Ti
 	// 	return err
 	// }
 	var msgType pb.MessageType
-	var sessionID string
+	var sessionIDBytes []byte
 	var payload []byte
 	// 遍历解码 Protobuf 数据流
 	for len(data) > 0 {
@@ -360,7 +362,7 @@ func (t *Tunnel) onMessage(data []byte, t1StartTime time.Time, t1EndTime time.Ti
 			if n < 0 {
 				return fmt.Errorf("invalid bytes for session_id")
 			}
-			sessionID = unsafe.String(unsafe.SliceData(v), len(v))
+			sessionIDBytes = v
 			data = data[n:]
 		case 3: // payload (Length-delimited bytes)
 			v, n := protowire.ConsumeBytes(data)
@@ -380,6 +382,17 @@ func (t *Tunnel) onMessage(data []byte, t1StartTime time.Time, t1EndTime time.Ti
 		}
 	}
 
+	// Upload tests only need the payload length. Do not copy the session ID
+	// or payload, and keep the existing protobuf validation and accounting.
+	if msgType == pb.MessageType_UPLOAD_TEST_DATA {
+		t.uploadTester.TotalBytes.Add(uint64(len(payload)))
+		return nil
+	}
+
+	// Own the string: it may be retained by error/logging paths after the
+	// receive buffer is reused. Other payload consumers are synchronous,
+	// except notifySessionCreateRequest, which clones before handoff.
+	sessionID := string(sessionIDBytes)
 	switch msgType {
 	case pb.MessageType_COMMAND:
 		// return t.onControlMessage(msg.GetSessionId(), msg.Payload)
@@ -393,9 +406,6 @@ func (t *Tunnel) onMessage(data []byte, t1StartTime time.Time, t1EndTime time.Ti
 		return t.onProxySessionHalfClose(sessionID)
 	case pb.MessageType_PROXY_UDP_DATA:
 		return t.onProxyUDPDataFromTunnel(sessionID, payload)
-	case pb.MessageType_UPLOAD_TEST_DATA:
-		t.uploadTester.TotalBytes.Add(uint64(len(payload)))
-		return nil
 	case pb.MessageType_UPLOAD_TEST_REQ:
 		return t.onUploadTestRequest(sessionID, payload)
 	default:
@@ -413,7 +423,7 @@ func (t *Tunnel) notifySessionCreateRequest(sessionID string, payload []byte) er
 
 	ch := v.(chan []byte)
 	select {
-	case ch <- payload:
+	case ch <- bytes.Clone(payload):
 	default:
 		logx.Errorf("Tunnel %s %s onProxySessionCreateReply: channel full or no listener for session %s", t.opts.Id, t.opts.IP, sessionID)
 	}
@@ -751,7 +761,7 @@ func (t *Tunnel) write(msg []byte) error {
 	return t.writeMessageWithLimitRate(websocket.BinaryMessage, msg)
 }
 
-func (t *Tunnel) readMessageWithLimitRate() (int, []byte, time.Time, time.Time, error) {
+func (t *Tunnel) readMessageWithLimitRate(receive *receiveBuffer) (int, []byte, time.Time, time.Time, error) {
 	if t.closed.Load() {
 		return 0, nil, time.Time{}, time.Time{}, net.ErrClosed
 	}
@@ -767,7 +777,7 @@ func (t *Tunnel) readMessageWithLimitRate() (int, []byte, time.Time, time.Time, 
 	t.trafficStats.ReadStartTime.Store(&startTime)
 
 	// 读取实际负载数据
-	data, err := io.ReadAll(r)
+	data, err := receive.read(r)
 	endTime := time.Now()
 	if err != nil {
 		return messageType, nil, startTime, endTime, err
