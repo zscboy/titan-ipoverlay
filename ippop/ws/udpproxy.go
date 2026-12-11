@@ -5,12 +5,10 @@ import (
 	"net"
 	"time"
 	"titan-ipoverlay/ippop/socks5"
-	"titan-ipoverlay/ippop/ws/pb"
 
 	"sync"
 
 	"github.com/zeromicro/go-zero/core/logx"
-	"google.golang.org/protobuf/proto"
 )
 
 type UDPProxy struct {
@@ -75,24 +73,7 @@ func (proxy *UDPProxy) writeToDest(data []byte) error {
 		proxy.perfStats.AddT4Read(int64(len(data)))
 	}
 
-	udpData := pb.UDPData{Addr: proxy.udpInfo.Dest, Data: data}
-	payload, err := proto.Marshal(&udpData)
-	if err != nil {
-		return err
-	}
-
-	msg := &pb.Message{}
-	msg.Type = pb.MessageType_PROXY_UDP_DATA
-	msg.SessionId = proxy.id
-	msg.Payload = payload
-
-	buf, err := proto.Marshal(msg)
-	if err != nil {
-		logx.Errorf("UDPProxy %s onProxyData proto message failed:%s", proxy.id, err.Error())
-		return err
-	}
-
-	return proxy.tunnel.write(buf)
+	return proxy.tunnel.writeProxyUDPData(proxy.id, proxy.udpInfo.Dest, data)
 }
 
 func (proxy *UDPProxy) stop() {

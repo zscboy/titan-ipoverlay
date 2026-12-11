@@ -85,8 +85,10 @@ type UploadTester struct {
 type Tunnel struct {
 	conn      *websocket.Conn
 	writeLock sync.Mutex
-	waitPong  atomic.Int32
-	closed    atomic.Bool
+	// transmit is accessed only while writeLock is held.
+	transmit transmitBuffers
+	waitPong atomic.Int32
+	closed   atomic.Bool
 
 	proxys ProxyMap
 
@@ -563,22 +565,10 @@ func (t *Tunnel) onProxyTCPConnHalfClose(sessionID string) {
 	}
 }
 
-func (t *Tunnel) onProxyDataFromProxy(sessionID string, data []byte) {
-	msg := &pb.Message{}
-	msg.Type = pb.MessageType_PROXY_SESSION_DATA
-	msg.SessionId = sessionID
-	msg.Payload = data
-
-	buf, err := proto.Marshal(msg)
-	if err != nil {
-		logx.Errorf("Tunnel %s %s onProxyDataFromProxy proto message failed:%s", t.opts.Id, t.opts.IP, err.Error())
-		return
-	}
-
-	if err = t.write(buf); err != nil {
+func (t *Tunnel) forwardTCPDataToTunnel(sessionID string, data []byte) {
+	if err := t.writeProxyData(sessionID, data); err != nil {
 		logx.Errorf("Tunnel %s %s onProxyDataFromProxy, write message to tunnel failed:%s", t.opts.Id, t.opts.IP, err.Error())
 	}
-
 }
 
 func (t *Tunnel) acceptSocks5TCPConn(conn net.Conn, targetInfo *socks5.SocksTargetInfo, sessionID string) error {
@@ -610,7 +600,7 @@ func (t *Tunnel) acceptSocks5TCPConn(conn net.Conn, targetInfo *socks5.SocksTarg
 
 	if len(targetInfo.ExtraBytes) > 0 {
 		logx.Infof("[ProxySession: %s] forwarding %d bytes of initial targetInfo.ExtraBytes to proxy", sessionID, len(targetInfo.ExtraBytes))
-		t.onProxyDataFromProxy(sessionID, targetInfo.ExtraBytes)
+		t.forwardTCPDataToTunnel(sessionID, targetInfo.ExtraBytes)
 	}
 
 	// logx.Infof("[ProxySession: %s] acceptSocks5TCPConn: setup successful, starting proxy transfer loop", sessionID)
@@ -799,19 +789,17 @@ func (t *Tunnel) readMessageWithLimitRate(receive *receiveBuffer) (int, []byte, 
 	return messageType, data, startTime, endTime, nil
 }
 
-func (t *Tunnel) writeMessageWithLimitRate(messageType int, data []byte) error {
-	if t.closed.Load() {
-		return net.ErrClosed
+func (t *Tunnel) waitWriteLimit(n int) {
+	if n <= 0 {
+		return
 	}
-
 	writeLimiter := t.writeLimiter
 	if writeLimiter != nil {
-		writeLimiter.WaitN(context.TODO(), len(data))
+		_ = writeLimiter.WaitN(context.TODO(), n)
 	}
+}
 
-	t.writeLock.Lock()
-	defer t.writeLock.Unlock()
-
+func (t *Tunnel) writeMessageLocked(messageType int, data []byte) error {
 	if t.closed.Load() {
 		return net.ErrClosed
 	}
@@ -822,6 +810,19 @@ func (t *Tunnel) writeMessageWithLimitRate(messageType int, data []byte) error {
 		t.close()
 	}
 	return err
+}
+
+func (t *Tunnel) writeMessageWithLimitRate(messageType int, data []byte) error {
+	if t.closed.Load() {
+		return net.ErrClosed
+	}
+
+	t.waitWriteLimit(len(data))
+
+	t.writeLock.Lock()
+	defer t.writeLock.Unlock()
+
+	return t.writeMessageLocked(messageType, data)
 }
 
 func (t *Tunnel) waitClose() {
