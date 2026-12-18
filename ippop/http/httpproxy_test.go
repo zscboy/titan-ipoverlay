@@ -7,7 +7,7 @@ import (
 )
 
 func TestHttpProxyRejectsForbiddenTargets(t *testing.T) {
-	proxy := NewHttProxy(nil)
+	proxy := NewHttProxy(nil, false)
 	user := &User{username: "0716share"}
 
 	targets := []string{
@@ -44,8 +44,71 @@ func TestHttpProxyRejectsForbiddenTargets(t *testing.T) {
 	}
 }
 
+func TestHttpProxyPortRestriction(t *testing.T) {
+	user := &User{username: "0716share"}
+
+	// Default (allowAllPorts=false): non-80/443 ports are rejected with 403.
+	restricted := NewHttProxy(nil, false)
+	for _, target := range []string{"example.com:22", "example.com:25", "example.com:8080", "example.com:8443"} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodConnect, "http://"+target, nil)
+		req.Host = target
+		restricted.handleHTTPS(rec, req, user)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("restricted handleHTTPS(%q) status = %d, want %d", target, rec.Code, http.StatusForbidden)
+		}
+
+		recHTTP := httptest.NewRecorder()
+		reqHTTP := httptest.NewRequest(http.MethodGet, "http://"+target+"/", nil)
+		reqHTTP.Host = target
+		restricted.handleHTTP(recHTTP, reqHTTP, user)
+		if recHTTP.Code != http.StatusForbidden {
+			t.Errorf("restricted handleHTTP(%q) status = %d, want %d", target, recHTTP.Code, http.StatusForbidden)
+		}
+	}
+
+	// Default allows 80 and 443 past validation (httptest.ResponseRecorder returns 500 on Hijack).
+	for _, target := range []string{"example.com:80", "example.com:443", "example.com"} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodConnect, "http://"+target, nil)
+		req.Host = target
+		restricted.handleHTTPS(rec, req, user)
+		if rec.Code == http.StatusForbidden {
+			t.Errorf("restricted handleHTTPS(%q) unexpectedly got 403 Forbidden", target)
+		}
+
+		recHTTP := httptest.NewRecorder()
+		reqHTTP := httptest.NewRequest(http.MethodGet, "http://"+target+"/", nil)
+		reqHTTP.Host = target
+		restricted.handleHTTP(recHTTP, reqHTTP, user)
+		if recHTTP.Code == http.StatusForbidden {
+			t.Errorf("restricted handleHTTP(%q) unexpectedly got 403 Forbidden", target)
+		}
+	}
+
+	// With allowAllPorts=true, non-80/443 ports pass validation.
+	open := NewHttProxy(nil, true)
+	for _, target := range []string{"example.com:8080", "example.com:8443"} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodConnect, "http://"+target, nil)
+		req.Host = target
+		open.handleHTTPS(rec, req, user)
+		if rec.Code == http.StatusForbidden {
+			t.Errorf("open handleHTTPS(%q) unexpectedly got 403 Forbidden", target)
+		}
+
+		recHTTP := httptest.NewRecorder()
+		reqHTTP := httptest.NewRequest(http.MethodGet, "http://"+target+"/", nil)
+		reqHTTP.Host = target
+		open.handleHTTP(recHTTP, reqHTTP, user)
+		if recHTTP.Code == http.StatusForbidden {
+			t.Errorf("open handleHTTP(%q) unexpectedly got 403 Forbidden", target)
+		}
+	}
+}
+
 func TestParseHostPort(t *testing.T) {
-	proxy := NewHttProxy(nil)
+	proxy := NewHttProxy(nil, false)
 
 	tests := []struct {
 		input       string

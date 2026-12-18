@@ -20,11 +20,12 @@ const (
 )
 
 type HttpProxy struct {
-	tunMgr *ws.TunnelManager
+	tunMgr        *ws.TunnelManager
+	allowAllPorts bool
 }
 
-func NewHttProxy(tunMgr *ws.TunnelManager) *HttpProxy {
-	return &HttpProxy{tunMgr: tunMgr}
+func NewHttProxy(tunMgr *ws.TunnelManager, allowAllPorts bool) *HttpProxy {
+	return &HttpProxy{tunMgr: tunMgr, allowAllPorts: allowAllPorts}
 }
 
 func (p *HttpProxy) HandleProxy(w http.ResponseWriter, r *http.Request) {
@@ -63,6 +64,11 @@ func (p *HttpProxy) handleHTTPS(w http.ResponseWriter, r *http.Request, user *Us
 	if err := socks5.ValidateTargetHost(host); err != nil {
 		logx.Errorf("HttpProxy.handleHTTPS rejected target %s:%d user %s remote %s: %v", host, port, user.username, r.RemoteAddr, err)
 		http.Error(w, "Forbidden target host", http.StatusForbidden)
+		return
+	}
+	if err := socks5.ValidateTargetPort(port, p.allowAllPorts); err != nil {
+		logx.Errorf("HttpProxy.handleHTTPS rejected target %s:%d user %s remote %s: %v", host, port, user.username, r.RemoteAddr, err)
+		http.Error(w, "Forbidden target port", http.StatusForbidden)
 		return
 	}
 
@@ -115,6 +121,11 @@ func (p *HttpProxy) handleHTTP(w http.ResponseWriter, r *http.Request, user *Use
 	if err := socks5.ValidateTargetHost(host); err != nil {
 		logx.Errorf("HttpProxy.handleHTTP rejected target %s:%d user %s remote %s: %v", host, port, user.username, r.RemoteAddr, err)
 		http.Error(w, "Forbidden target host", http.StatusForbidden)
+		return
+	}
+	if err := socks5.ValidateTargetPort(port, p.allowAllPorts); err != nil {
+		logx.Errorf("HttpProxy.handleHTTP rejected target %s:%d user %s remote %s: %v", host, port, user.username, r.RemoteAddr, err)
+		http.Error(w, "Forbidden target port", http.StatusForbidden)
 		return
 	}
 

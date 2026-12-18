@@ -159,6 +159,8 @@ type Config struct {
 	NodeID string `json:",optional"`
 	//lint:ignore SA5008 go-zero allows "optional" in struct tags
 	EnableCountryCode bool `json:",optional"`
+	//lint:ignore SA5008 go-zero allows "default" in struct tags
+	AllowAllPorts bool `json:",default=false"`
 	// TLSKeyPair TLSKeyPair
 }
 

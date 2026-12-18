@@ -67,6 +67,17 @@ func ValidateTargetHost(rawHost string) error {
 	return nil
 }
 
+// ValidateTargetPort allows only ports 80 and 443 unless allowAllPorts is true.
+func ValidateTargetPort(port int, allowAllPorts bool) error {
+	if port <= 0 || port > 65535 {
+		return fmt.Errorf("invalid target port %d", port)
+	}
+	if !allowAllPorts && port != 80 && port != 443 {
+		return fmt.Errorf("forbidden target port %d (only 80 and 443 are allowed)", port)
+	}
+	return nil
+}
+
 // ValidateTargetIP rejects non-public IP addresses (e.g. after DNS resolution).
 func ValidateTargetIP(ip net.IP) error {
 	if len(ip) == 0 {

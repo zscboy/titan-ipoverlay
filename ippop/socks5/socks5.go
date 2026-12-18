@@ -26,11 +26,12 @@ type Socks5Handler interface {
 }
 
 type Socks5ServerOptions struct {
-	Address      string
-	UDPServerIP  string
-	UDPPortStart int
-	UDPPortEnd   int
-	EnableAuth   bool
+	Address       string
+	UDPServerIP   string
+	UDPPortStart  int
+	UDPPortEnd    int
+	EnableAuth    bool
+	AllowAllPorts bool
 	// UseBypass bool
 	Handler Socks5Handler
 	// TransportHandler meta.HTTPSocks5TransportHandler
@@ -359,11 +360,19 @@ func (socks5Server *Socks5Server) isClientIPBlacklisted(conn net.Conn) bool {
 	return socks5Server.ipBlacklist.Contains(net.ParseIP(host))
 }
 
+func (socks5Server *Socks5Server) allowAllPorts() bool {
+	return socks5Server != nil && socks5Server.opts != nil && socks5Server.opts.AllowAllPorts
+}
+
 // NOTE: if error occurs, conn of the 'req' object must be closed in outer
 func (socks5Server *Socks5Server) handleSocks5Connect(req *request) error {
 	if err := ValidateTargetHost(req.destAddr.fqdn); err != nil {
 		_ = replySocks5Client(req.conn, ruleFailure, nil)
 		return fmt.Errorf("Socks5Server.handleSocks5Connect rejected target %s: %w", req.destAddr.fqdn, err)
+	}
+	if err := ValidateTargetPort(req.destAddr.port, socks5Server.allowAllPorts()); err != nil {
+		_ = replySocks5Client(req.conn, ruleFailure, nil)
+		return fmt.Errorf("Socks5Server.handleSocks5Connect rejected target %s:%d: %w", req.destAddr.fqdn, req.destAddr.port, err)
 	}
 
 	var extraBytes []byte

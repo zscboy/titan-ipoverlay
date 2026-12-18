@@ -14,8 +14,8 @@ type Handler struct {
 	httpproxy *HttpProxy
 }
 
-func newHandler(tunManager *ws.TunnelManager) *Handler {
-	return &Handler{httpproxy: NewHttProxy(tunManager)}
+func newHandler(tunManager *ws.TunnelManager, allowAllPorts bool) *Handler {
+	return &Handler{httpproxy: NewHttProxy(tunManager, allowAllPorts)}
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -29,8 +29,8 @@ type Server struct {
 	Handler http.Handler
 }
 
-func NewServer(addr string, tunManager *ws.TunnelManager) *Server {
-	return &Server{addr: addr, Handler: newHandler(tunManager)}
+func NewServer(addr string, tunManager *ws.TunnelManager, allowAllPorts bool) *Server {
+	return &Server{addr: addr, Handler: newHandler(tunManager, allowAllPorts)}
 }
 
 func (s *Server) Start() {

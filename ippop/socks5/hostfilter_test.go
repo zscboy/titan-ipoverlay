@@ -158,3 +158,77 @@ func TestHandleSocks5ConnectRejectsLocalTargets(t *testing.T) {
 	}
 }
 
+func TestValidateTargetPort(t *testing.T) {
+	// Default (allowAllPorts=false): only 80 and 443 are allowed.
+	for _, port := range []int{80, 443} {
+		if err := ValidateTargetPort(port, false); err != nil {
+			t.Errorf("ValidateTargetPort(%d, false) = %v, want nil", port, err)
+		}
+	}
+	for _, port := range []int{-1, 0, 22, 25, 53, 81, 444, 8080, 8443, 65535, 65536} {
+		if err := ValidateTargetPort(port, false); err == nil {
+			t.Errorf("ValidateTargetPort(%d, false) = nil, want error", port)
+		}
+	}
+
+	// Switch enabled (allowAllPorts=true): any valid TCP port 1..65535 is allowed.
+	for _, port := range []int{1, 22, 25, 80, 443, 8080, 65535} {
+		if err := ValidateTargetPort(port, true); err != nil {
+			t.Errorf("ValidateTargetPort(%d, true) = %v, want nil", port, err)
+		}
+	}
+	for _, port := range []int{-1, 0, 65536} {
+		if err := ValidateTargetPort(port, true); err == nil {
+			t.Errorf("ValidateTargetPort(%d, true) = nil, want error", port)
+		}
+	}
+}
+
+func TestHandleSocks5ConnectPortRestriction(t *testing.T) {
+	// Default restricts non-80/443 ports with socks5 ruleFailure.
+	restrictedSrv := &Socks5Server{opts: &Socks5ServerOptions{AllowAllPorts: false}}
+	for _, port := range []int{22, 25, 8080, 8888, 10003} {
+		fc := &fakeConn{}
+		req := &request{
+			conn:     fc,
+			destAddr: &addrSpec{fqdn: "example.com", port: port},
+			user:     &User{username: "0716share"},
+		}
+		err := restrictedSrv.handleSocks5Connect(req)
+		if err == nil {
+			t.Fatalf("handleSocks5Connect(example.com:%d) with AllowAllPorts=false = nil, want error", port)
+		}
+		reply := fc.buf.Bytes()
+		if len(reply) < 2 || reply[0] != socks5Version || reply[1] != ruleFailure {
+			t.Fatalf("handleSocks5Connect(example.com:%d) wrote reply %x, want socks5 ruleFailure", port, reply)
+		}
+	}
+
+	// Ports 80 and 443 pass validation (and fail later only because fakeConn is not *net.TCPConn).
+	for _, port := range []int{80, 443} {
+		fc := &fakeConn{}
+		req := &request{
+			conn:     fc,
+			destAddr: &addrSpec{fqdn: "example.com", port: port},
+			user:     &User{username: "0716share"},
+		}
+		err := restrictedSrv.handleSocks5Connect(req)
+		if err == nil || len(fc.buf.Bytes()) != 0 {
+			t.Fatalf("handleSocks5Connect(example.com:%d) err=%v reply=%x, want pass port check and fail on non-TCPConn without ruleFailure", port, err, fc.buf.Bytes())
+		}
+	}
+
+	// With AllowAllPorts=true, non-80/443 ports pass validation.
+	openSrv := &Socks5Server{opts: &Socks5ServerOptions{AllowAllPorts: true}}
+	fc := &fakeConn{}
+	req := &request{
+		conn:     fc,
+		destAddr: &addrSpec{fqdn: "example.com", port: 8080},
+		user:     &User{username: "0716share"},
+	}
+	err := openSrv.handleSocks5Connect(req)
+	if err == nil || len(fc.buf.Bytes()) != 0 {
+		t.Fatalf("handleSocks5Connect(example.com:8080) with AllowAllPorts=true err=%v reply=%x, want pass port check", err, fc.buf.Bytes())
+	}
+}
+

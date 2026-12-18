@@ -149,12 +149,13 @@ func newWS(config config.Config, tunMgr *ws.TunnelManager, socks5Server *socks5.
 
 func newSocks5(c config.Config, handler socks5.Socks5Handler) *socks5.Socks5Server {
 	opts := &socks5.Socks5ServerOptions{
-		Address:      c.Socks5.Addr,
-		UDPServerIP:  c.Socks5.ServerIP,
-		UDPPortStart: c.Socks5.UDPPortStart,
-		UDPPortEnd:   c.Socks5.UDPPortEnd,
-		EnableAuth:   c.Socks5.EnableAuth,
-		Handler:      handler,
+		Address:       c.Socks5.Addr,
+		UDPServerIP:   c.Socks5.ServerIP,
+		UDPPortStart:  c.Socks5.UDPPortStart,
+		UDPPortEnd:    c.Socks5.UDPPortEnd,
+		EnableAuth:    c.Socks5.EnableAuth,
+		AllowAllPorts: c.AllowAllPorts,
+		Handler:       handler,
 	}
 	socks5, err := socks5.New(opts)
 	if err != nil {
@@ -196,19 +197,19 @@ func main() {
 
 	if len(c.HTTPProxy) > 0 {
 		// httpProxyServer := httpproxy.NewServer(c.HTTPProxy, c.Redis)
-		httpProxyServer := httpproxy.NewServer(c.HTTPProxy, tunMgr)
+		httpProxyServer := httpproxy.NewServer(c.HTTPProxy, tunMgr, c.AllowAllPorts)
 		group.Add(httpProxyServer)
 		logx.Infof("Starting http proxy server at %s", c.HTTPProxy)
 	}
 
 	if len(c.HTTPProxy2) > 0 {
-		httpProxyServer2 := httpproxy.NewServer(c.HTTPProxy2, tunMgr)
+		httpProxyServer2 := httpproxy.NewServer(c.HTTPProxy2, tunMgr, c.AllowAllPorts)
 		group.Add(httpProxyServer2)
 		logx.Infof("Starting http proxy server 2 at %s", c.HTTPProxy2)
 	}
 
 	if len(c.HTTPProxy3) > 0 {
-		httpProxyServer3 := httpproxy.NewServer(c.HTTPProxy3, tunMgr)
+		httpProxyServer3 := httpproxy.NewServer(c.HTTPProxy3, tunMgr, c.AllowAllPorts)
 		group.Add(httpProxyServer3)
 		logx.Infof("Starting http proxy server 3 at %s", c.HTTPProxy3)
 	}
