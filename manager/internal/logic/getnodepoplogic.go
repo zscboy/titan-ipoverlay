@@ -62,7 +62,7 @@ func (l *GetNodePopLogic) GetNodePop(req *types.GetNodePopReq) (resp *types.GetN
 		return nil, err
 	}
 
-	logx.Debugf("GetNodePop node %s countryCode %s accessPoint %s, getTokenResp:%s", req.NodeId, lowerCountryCode, popEntity.Config.WSURL, string(tokenBytes))
+	logx.Debugf("GetNodePop node %s vendor %s countryCode %s accessPoint %s, getTokenResp:%s", req.NodeId, req.Vendor, lowerCountryCode, popEntity.Config.WSURL, string(tokenBytes))
 	return &types.GetNodePopResp{ServerURL: popEntity.Config.WSURL, AccessToken: string(tokenBytes)}, nil
 }
 
