@@ -147,15 +147,16 @@ func newWS(config config.Config, tunMgr *ws.TunnelManager, socks5Server *socks5.
 	return server
 }
 
-func newSocks5(c config.Config, handler socks5.Socks5Handler) *socks5.Socks5Server {
+func newSocks5(c config.Config, handler socks5.Socks5Handler, targetAllowlist *socks5.TargetAllowlist) *socks5.Socks5Server {
 	opts := &socks5.Socks5ServerOptions{
-		Address:       c.Socks5.Addr,
-		UDPServerIP:   c.Socks5.ServerIP,
-		UDPPortStart:  c.Socks5.UDPPortStart,
-		UDPPortEnd:    c.Socks5.UDPPortEnd,
-		EnableAuth:    c.Socks5.EnableAuth,
-		AllowAllPorts: c.AllowAllPorts,
-		Handler:       handler,
+		Address:         c.Socks5.Addr,
+		UDPServerIP:     c.Socks5.ServerIP,
+		UDPPortStart:    c.Socks5.UDPPortStart,
+		UDPPortEnd:      c.Socks5.UDPPortEnd,
+		EnableAuth:      c.Socks5.EnableAuth,
+		AllowAllPorts:   c.AllowAllPorts,
+		TargetAllowlist: targetAllowlist,
+		Handler:         handler,
 	}
 	socks5, err := socks5.New(opts)
 	if err != nil {
@@ -180,10 +181,15 @@ func main() {
 		metrics.StartMetricsServer(c.Metrics.ListenAddr)
 	}
 
+	targetAllowlist, err := socks5.NewTargetAllowlist(c.AllowedTargets)
+	if err != nil {
+		panic(err)
+	}
+
 	var rdb = redis.MustNewRedis(c.Redis)
 	var tunMgr = ws.NewTunnelManager(c, rdb)
 
-	var socks5 = newSocks5(c, tunMgr)
+	var socks5 = newSocks5(c, tunMgr, targetAllowlist)
 	var ws = newWS(c, tunMgr, socks5)
 
 	c.RPCServer.Redis = redis.RedisKeyConf{RedisConf: c.Redis}
@@ -197,19 +203,19 @@ func main() {
 
 	if len(c.HTTPProxy) > 0 {
 		// httpProxyServer := httpproxy.NewServer(c.HTTPProxy, c.Redis)
-		httpProxyServer := httpproxy.NewServer(c.HTTPProxy, tunMgr, c.AllowAllPorts)
+		httpProxyServer := httpproxy.NewServer(c.HTTPProxy, tunMgr, c.AllowAllPorts, targetAllowlist)
 		group.Add(httpProxyServer)
 		logx.Infof("Starting http proxy server at %s", c.HTTPProxy)
 	}
 
 	if len(c.HTTPProxy2) > 0 {
-		httpProxyServer2 := httpproxy.NewServer(c.HTTPProxy2, tunMgr, c.AllowAllPorts)
+		httpProxyServer2 := httpproxy.NewServer(c.HTTPProxy2, tunMgr, c.AllowAllPorts, targetAllowlist)
 		group.Add(httpProxyServer2)
 		logx.Infof("Starting http proxy server 2 at %s", c.HTTPProxy2)
 	}
 
 	if len(c.HTTPProxy3) > 0 {
-		httpProxyServer3 := httpproxy.NewServer(c.HTTPProxy3, tunMgr, c.AllowAllPorts)
+		httpProxyServer3 := httpproxy.NewServer(c.HTTPProxy3, tunMgr, c.AllowAllPorts, targetAllowlist)
 		group.Add(httpProxyServer3)
 		logx.Infof("Starting http proxy server 3 at %s", c.HTTPProxy3)
 	}

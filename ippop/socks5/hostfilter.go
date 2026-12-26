@@ -16,14 +16,121 @@ var (
 	reservedV4Prefix = netip.MustParsePrefix("240.0.0.0/4")
 )
 
-// ValidateTargetHost rejects localhost, local/internal/single-label hostnames,
-// legacy numeric IPv4 notations, and non-public IP addresses before proxying.
-func ValidateTargetHost(rawHost string) error {
+func normalizeHost(rawHost string) string {
 	host := strings.ToLower(strings.TrimSpace(rawHost))
 	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 		host = strings.TrimSpace(host[1 : len(host)-1])
 	}
-	host = strings.TrimRight(host, ".")
+	return strings.TrimRight(host, ".")
+}
+
+// TargetAllowlist restricts proxy targets to an explicit set of domains,
+// wildcard domains (*.example.com), IP addresses, or CIDR prefixes.
+// A nil or empty allowlist imposes no restriction.
+type TargetAllowlist struct {
+	enabled    bool
+	exactHosts map[string]struct{}
+	suffixes   []string
+	exactIPs   map[netip.Addr]struct{}
+	prefixes   []netip.Prefix
+}
+
+// NewTargetAllowlist compiles a list of allowed target domains, wildcard domains
+// (*.example.com or .example.com), IP addresses, or CIDR prefixes.
+// Returns (nil, nil) when entries has no non-empty items (no restriction).
+func NewTargetAllowlist(entries []string) (*TargetAllowlist, error) {
+	al := &TargetAllowlist{
+		exactHosts: make(map[string]struct{}),
+		exactIPs:   make(map[netip.Addr]struct{}),
+	}
+
+	for _, raw := range entries {
+		entry := normalizeHost(raw)
+		if entry == "" {
+			continue
+		}
+		al.enabled = true
+
+		if strings.Contains(entry, "/") {
+			prefix, err := netip.ParsePrefix(entry)
+			if err != nil {
+				return nil, fmt.Errorf("invalid AllowedTargets CIDR %q: %w", raw, err)
+			}
+			al.prefixes = append(al.prefixes, prefix.Masked())
+			continue
+		}
+
+		if addr, err := netip.ParseAddr(entry); err == nil {
+			if addr.Zone() != "" {
+				return nil, fmt.Errorf("invalid AllowedTargets scoped ip %q", raw)
+			}
+			al.exactIPs[addr.Unmap()] = struct{}{}
+			continue
+		}
+
+		if strings.HasPrefix(entry, "*.") || strings.HasPrefix(entry, ".") {
+			suffix := strings.TrimPrefix(entry, "*")
+			suffix = strings.TrimPrefix(suffix, ".")
+			if suffix == "" || strings.ContainsAny(suffix, "* \t\r\n/\\") || strings.Contains(suffix, "..") {
+				return nil, fmt.Errorf("invalid AllowedTargets wildcard domain %q", raw)
+			}
+			al.suffixes = append(al.suffixes, suffix)
+			continue
+		}
+
+		if strings.ContainsAny(entry, "* \t\r\n/\\") || strings.Contains(entry, "..") {
+			return nil, fmt.Errorf("invalid AllowedTargets domain %q", raw)
+		}
+		al.exactHosts[entry] = struct{}{}
+	}
+
+	if !al.enabled {
+		return nil, nil
+	}
+	return al, nil
+}
+
+// Validate checks whether rawHost matches the allowlist.
+// When the allowlist is nil or disabled, all hosts are permitted.
+func (al *TargetAllowlist) Validate(rawHost string) error {
+	if al == nil || !al.enabled {
+		return nil
+	}
+
+	host := normalizeHost(rawHost)
+	if host == "" {
+		return fmt.Errorf("target host %q is not in AllowedTargets", rawHost)
+	}
+
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		if _, ok := al.exactIPs[addr]; ok {
+			return nil
+		}
+		for _, prefix := range al.prefixes {
+			if prefix.Contains(addr) {
+				return nil
+			}
+		}
+		return fmt.Errorf("target ip %q is not in AllowedTargets", rawHost)
+	}
+
+	if _, ok := al.exactHosts[host]; ok {
+		return nil
+	}
+	for _, suffix := range al.suffixes {
+		if host == suffix || (len(host) > len(suffix) && strings.HasSuffix(host, suffix) && host[len(host)-len(suffix)-1] == '.') {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("target domain %q is not in AllowedTargets", rawHost)
+}
+
+// ValidateTargetHost rejects localhost, local/internal/single-label hostnames,
+// legacy numeric IPv4 notations, and non-public IP addresses before proxying.
+func ValidateTargetHost(rawHost string) error {
+	host := normalizeHost(rawHost)
 	if host == "" {
 		return fmt.Errorf("empty target host")
 	}

@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"time"
+	"titan-ipoverlay/ippop/socks5"
 	"titan-ipoverlay/ippop/ws"
 
 	"github.com/zeromicro/go-zero/core/logx"
@@ -14,8 +15,8 @@ type Handler struct {
 	httpproxy *HttpProxy
 }
 
-func newHandler(tunManager *ws.TunnelManager, allowAllPorts bool) *Handler {
-	return &Handler{httpproxy: NewHttProxy(tunManager, allowAllPorts)}
+func newHandler(tunManager *ws.TunnelManager, allowAllPorts bool, targetAllowlist *socks5.TargetAllowlist) *Handler {
+	return &Handler{httpproxy: NewHttProxy(tunManager, allowAllPorts, targetAllowlist)}
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -29,8 +30,8 @@ type Server struct {
 	Handler http.Handler
 }
 
-func NewServer(addr string, tunManager *ws.TunnelManager, allowAllPorts bool) *Server {
-	return &Server{addr: addr, Handler: newHandler(tunManager, allowAllPorts)}
+func NewServer(addr string, tunManager *ws.TunnelManager, allowAllPorts bool, targetAllowlist *socks5.TargetAllowlist) *Server {
+	return &Server{addr: addr, Handler: newHandler(tunManager, allowAllPorts, targetAllowlist)}
 }
 
 func (s *Server) Start() {

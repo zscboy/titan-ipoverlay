@@ -95,6 +95,9 @@ func (udp *UDPServer) handleUDPConn(src *net.UDPAddr, data []byte) error {
 	if err := ValidateTargetHost(host); err != nil {
 		return fmt.Errorf("UDPServer.handleUDPConn rejected target %s: %w", dest, err)
 	}
+	if err := udp.server.validateAllowedTarget(host); err != nil {
+		return fmt.Errorf("UDPServer.handleUDPConn rejected target %s: %w", dest, err)
+	}
 
 	udpAddr, err := net.ResolveUDPAddr("udp", dest)
 	if err != nil {

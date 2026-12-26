@@ -232,3 +232,118 @@ func TestHandleSocks5ConnectPortRestriction(t *testing.T) {
 	}
 }
 
+func TestTargetAllowlist(t *testing.T) {
+	// Empty allowlist permits all targets.
+	emptyAL, err := NewTargetAllowlist(nil)
+	if err != nil {
+		t.Fatalf("NewTargetAllowlist(nil) unexpected error: %v", err)
+	}
+	if emptyAL != nil {
+		t.Fatalf("NewTargetAllowlist(nil) = %v, want nil", emptyAL)
+	}
+	if err := emptyAL.Validate("anything.example.com"); err != nil {
+		t.Fatalf("nil allowlist Validate failed: %v", err)
+	}
+
+	emptySpacesAL, err := NewTargetAllowlist([]string{"", "   "})
+	if err != nil || emptySpacesAL != nil {
+		t.Fatalf("NewTargetAllowlist(blank) = (%v, %v), want (nil, nil)", emptySpacesAL, err)
+	}
+
+	al, err := NewTargetAllowlist([]string{
+		"example.com",
+		"*.youtube.com",
+		".googlevideo.com",
+		"1.1.1.1",
+		"8.8.8.0/24",
+		"2606:4700:4700::1111",
+		"2606:4700::/32",
+	})
+	if err != nil {
+		t.Fatalf("NewTargetAllowlist unexpected error: %v", err)
+	}
+
+	allowed := []string{
+		"example.com",
+		"EXAMPLE.COM.",
+		"youtube.com",
+		"www.youtube.com",
+		"rr1.sn-abc.googlevideo.com",
+		"1.1.1.1",
+		"::ffff:1.1.1.1",
+		"8.8.8.8",
+		"8.8.8.254",
+		"2606:4700:4700::1111",
+		"[2606:4700:4700::1111]",
+		"2606:4700:1234::1",
+	}
+	for _, host := range allowed {
+		if err := al.Validate(host); err != nil {
+			t.Errorf("Validate(%q) = %v, want nil", host, err)
+		}
+	}
+
+	blocked := []string{
+		"",
+		"sub.example.com",
+		"evil-youtube.com",
+		"notyoutube.com",
+		"google.com",
+		"1.1.1.2",
+		"8.8.9.1",
+		"2001:4860:4860::8888",
+	}
+	for _, host := range blocked {
+		if err := al.Validate(host); err == nil {
+			t.Errorf("Validate(%q) = nil, want error", host)
+		}
+	}
+
+	// Invalid entries should fail at startup.
+	for _, bad := range []string{"1.2.3.4/99", "*youtube.com", "foo..bar.com", "a.*.example.com"} {
+		if _, err := NewTargetAllowlist([]string{bad}); err == nil {
+			t.Errorf("NewTargetAllowlist([%q]) = nil error, want error", bad)
+		}
+	}
+}
+
+func TestHandleSocks5ConnectTargetAllowlist(t *testing.T) {
+	al, err := NewTargetAllowlist([]string{"*.youtube.com", "1.1.1.1"})
+	if err != nil {
+		t.Fatalf("NewTargetAllowlist error: %v", err)
+	}
+	srv := &Socks5Server{opts: &Socks5ServerOptions{TargetAllowlist: al}}
+
+	// Non-listed targets are rejected with socks5 ruleFailure.
+	for _, host := range []string{"google.com", "8.8.8.8", "evil-youtube.com"} {
+		fc := &fakeConn{}
+		req := &request{
+			conn:     fc,
+			destAddr: &addrSpec{fqdn: host, port: 443},
+			user:     &User{username: "0716share"},
+		}
+		err := srv.handleSocks5Connect(req)
+		if err == nil {
+			t.Fatalf("handleSocks5Connect(%q) = nil, want error", host)
+		}
+		reply := fc.buf.Bytes()
+		if len(reply) < 2 || reply[0] != socks5Version || reply[1] != ruleFailure {
+			t.Fatalf("handleSocks5Connect(%q) wrote reply %x, want socks5 ruleFailure", host, reply)
+		}
+	}
+
+	// Listed targets pass allowlist check (failing later only on non-*net.TCPConn without ruleFailure).
+	for _, host := range []string{"www.youtube.com", "1.1.1.1"} {
+		fc := &fakeConn{}
+		req := &request{
+			conn:     fc,
+			destAddr: &addrSpec{fqdn: host, port: 443},
+			user:     &User{username: "0716share"},
+		}
+		err := srv.handleSocks5Connect(req)
+		if err == nil || len(fc.buf.Bytes()) != 0 {
+			t.Fatalf("handleSocks5Connect(%q) err=%v reply=%x, want pass allowlist check", host, err, fc.buf.Bytes())
+		}
+	}
+}
+

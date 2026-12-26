@@ -4,10 +4,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"titan-ipoverlay/ippop/socks5"
 )
 
 func TestHttpProxyRejectsForbiddenTargets(t *testing.T) {
-	proxy := NewHttProxy(nil, false)
+	proxy := NewHttProxy(nil, false, nil)
 	user := &User{username: "0716share"}
 
 	targets := []string{
@@ -48,7 +49,7 @@ func TestHttpProxyPortRestriction(t *testing.T) {
 	user := &User{username: "0716share"}
 
 	// Default (allowAllPorts=false): non-80/443 ports are rejected with 403.
-	restricted := NewHttProxy(nil, false)
+	restricted := NewHttProxy(nil, false, nil)
 	for _, target := range []string{"example.com:22", "example.com:25", "example.com:8080", "example.com:8443"} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodConnect, "http://"+target, nil)
@@ -87,7 +88,7 @@ func TestHttpProxyPortRestriction(t *testing.T) {
 	}
 
 	// With allowAllPorts=true, non-80/443 ports pass validation.
-	open := NewHttProxy(nil, true)
+	open := NewHttProxy(nil, true, nil)
 	for _, target := range []string{"example.com:8080", "example.com:8443"} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodConnect, "http://"+target, nil)
@@ -107,8 +108,53 @@ func TestHttpProxyPortRestriction(t *testing.T) {
 	}
 }
 
+func TestHttpProxyTargetAllowlist(t *testing.T) {
+	user := &User{username: "0716share"}
+	al, err := socks5.NewTargetAllowlist([]string{"*.youtube.com", "1.1.1.1"})
+	if err != nil {
+		t.Fatalf("NewTargetAllowlist error: %v", err)
+	}
+	proxy := NewHttProxy(nil, false, al)
+
+	for _, target := range []string{"google.com:443", "8.8.8.8:80", "evil-youtube.com:443"} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodConnect, "http://"+target, nil)
+		req.Host = target
+		proxy.handleHTTPS(rec, req, user)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("handleHTTPS(%q) status = %d, want %d", target, rec.Code, http.StatusForbidden)
+		}
+
+		recHTTP := httptest.NewRecorder()
+		reqHTTP := httptest.NewRequest(http.MethodGet, "http://"+target+"/", nil)
+		reqHTTP.Host = target
+		proxy.handleHTTP(recHTTP, reqHTTP, user)
+		if recHTTP.Code != http.StatusForbidden {
+			t.Errorf("handleHTTP(%q) status = %d, want %d", target, recHTTP.Code, http.StatusForbidden)
+		}
+	}
+
+	for _, target := range []string{"www.youtube.com:443", "1.1.1.1:80"} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodConnect, "http://"+target, nil)
+		req.Host = target
+		proxy.handleHTTPS(rec, req, user)
+		if rec.Code == http.StatusForbidden {
+			t.Errorf("handleHTTPS(%q) unexpectedly got 403 Forbidden", target)
+		}
+
+		recHTTP := httptest.NewRecorder()
+		reqHTTP := httptest.NewRequest(http.MethodGet, "http://"+target+"/", nil)
+		reqHTTP.Host = target
+		proxy.handleHTTP(recHTTP, reqHTTP, user)
+		if recHTTP.Code == http.StatusForbidden {
+			t.Errorf("handleHTTP(%q) unexpectedly got 403 Forbidden", target)
+		}
+	}
+}
+
 func TestParseHostPort(t *testing.T) {
-	proxy := NewHttProxy(nil, false)
+	proxy := NewHttProxy(nil, false, nil)
 
 	tests := []struct {
 		input       string
